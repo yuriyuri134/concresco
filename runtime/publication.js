@@ -33,7 +33,7 @@ export function encodePublication(data) {
 
 export const publicationHash = text => createHash('sha256').update(text).digest('hex');
 
-function approvedPublication(text, approved) {
+export function approvedPublication(text, approved) {
   if (typeof approved !== 'string' || !shaFormat.test(approved) || publicationHash(text) !== approved) {
     throw Error('The public artifact must match its explicitly approved SHA-256 digest.');
   }
@@ -143,6 +143,8 @@ export function githubPublications(value = 'yuriyuri134/concresco', options = {}
       return {
         artifact: approvedPublication(text, name),
         digest: name,
+        repository,
+        headSha: pull.head.sha,
         url: 'https://github.com/' + repository + '/pull/' + number
       };
     }

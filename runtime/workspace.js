@@ -4,7 +4,7 @@ import * as z from 'zod/v4';
 import '../src/data-table.js';
 import '../src/domain.js';
 import { groups, WorkspaceError } from './store.js';
-import { encodePublication, publicationHash, validatePublication } from './publication.js';
+import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
 
 const { validate, kinds, initialStructure } = globalThis.ConcrescoDomain;
 const { computeTable } = globalThis.ConcrescoTables;
@@ -100,9 +100,61 @@ function preserveLineage(current, next, actor) {
       }
     }
   }
+  const priorRelations = new Map(current.relations.map(r => [r.id, r]));
+  const nextRelations = new Map(next.relations.map(r => [r.id, r]));
+  for (const relation of priorRelations.values()) {
+    if (!same(nextRelations.get(relation.id), relation)) {
+      throw new WorkspaceError(422, 'history_rewrite', 'Existing relation history must be retained.');
+    }
+  }
+  const priorSpaces = new Map(current.spaces.map(s => [s.id, s]));
+  for (const space of next.spaces) {
+    const priorSpace = priorSpaces.get(space.id);
+    const priorStructProposals = new Map((priorSpace?.structure.proposals ?? []).map(p => [p.revisionId, p]));
+    const adoptedRevisions = new Set();
+    for (const proposal of space.structure.proposals) {
+      if (!priorStructProposals.has(proposal.revisionId)) {
+        if (proposal.status !== 'open' || proposal.decidedAt !== undefined || proposal.decidedBy !== undefined) {
+          throw new WorkspaceError(422, 'history_rewrite', 'New space structure proposals must start open.');
+        }
+      } else {
+        const prior = priorStructProposals.get(proposal.revisionId);
+        const { status, decidedAt, decidedBy, ...content } = proposal;
+        const { status: oldStatus, decidedAt: oldAt, decidedBy: oldBy, ...priorContent } = prior;
+        if (!same(content, priorContent) || (oldStatus !== 'open' && !same(proposal, prior))) {
+          throw new WorkspaceError(422, 'history_rewrite', 'Existing space structure proposal history must be retained.');
+        }
+        if (status !== oldStatus) {
+          if (oldStatus !== 'open' || !['adopted', 'kept'].includes(status)) {
+            throw new WorkspaceError(422, 'history_rewrite', 'Invalid space structure proposal transition.');
+          }
+          proposal.decidedAt = isoNow();
+          proposal.decidedBy = actor.id;
+          if (status === 'adopted') adoptedRevisions.add(proposal.revisionId);
+        }
+        priorStructProposals.delete(proposal.revisionId);
+      }
+    }
+    if (priorStructProposals.size) {
+      throw new WorkspaceError(422, 'history_rewrite', 'Existing space structure proposals must be retained.');
+    }
+    if (priorSpace && space.structure.head !== priorSpace.structure.head) {
+      const headRevision = space.structure.revisions.find(r => r.id === space.structure.head);
+      if (!adoptedRevisions.has(space.structure.head) || headRevision?.parent !== priorSpace.structure.head) {
+        throw new WorkspaceError(422, 'history_rewrite',
+          'Space structure head can only advance by adopting an open proposal on the current head.');
+      }
+    }
+  }
   const priorProposals = new Map(current.proposals.map(p => [p.id, p]));
   for (const proposal of next.proposals) {
     if (!priorProposals.has(proposal.id)) {
+      if (proposal.status !== 'open' || proposal.decidedAt !== undefined || proposal.decidedBy !== undefined) {
+        throw new WorkspaceError(422, 'history_rewrite', 'New contributions must start open.');
+      }
+      if (proposal.source !== undefined) {
+        throw new WorkspaceError(422, 'invalid_publication', 'Verified external sources can only be created by the server import endpoint.');
+      }
       proposal.author = actor.id;
       proposal.at = isoNow();
     } else {
@@ -113,6 +165,9 @@ function preserveLineage(current, next, actor) {
         throw new WorkspaceError(422, 'history_rewrite', 'Existing contribution history must be retained.');
       }
       if (status !== oldStatus) {
+        if (oldStatus !== 'open' || !['adopted', 'kept'].includes(status)) {
+          throw new WorkspaceError(422, 'history_rewrite', 'Invalid contribution transition.');
+        }
         proposal.decidedAt = isoNow();
         proposal.decidedBy = actor.id;
       }
@@ -167,7 +222,7 @@ function addProposal(state, actor, input, source) {
   return { id: proposalId, versionId, status: 'open' };
 }
 
-export function createWorkspace(store) {
+export function createWorkspace(store, { publications } = {}) {
   async function write(actor, scope, base, name, change) {
     requireScope(actor, scope);
     parse(revision, base);
@@ -352,20 +407,102 @@ export function createWorkspace(store) {
         throw new WorkspaceError(422, 'invalid_publication', error.message);
       }
     },
+    async reviewPublication(actor, pullRequest) {
+      requireScope(actor, 'read');
+      const number = parse(z.string().regex(/^[1-9][0-9]{0,8}$/), pullRequest);
+      if (!publications?.read) {
+        throw new WorkspaceError(503, 'publication_unavailable', 'GitHub publication review is not configured.');
+      }
+      try {
+        return await publications.read(number);
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+    },
+    async publishContribution(actor, data) {
+      requireScope(actor, 'publish');
+      const { text, digest } = parse(
+        z.object({ text: z.string().min(1).max(400_000), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict(), data);
+      if (!publications?.publish) {
+        throw new WorkspaceError(503, 'publication_unavailable', 'GitHub publication publishing is not configured.');
+      }
+      let artifact;
+      try {
+        artifact = approvedPublication(text, digest);
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+      const { state } = await store.read();
+      const matchesWorkspace = state.proposals.some(proposal => {
+        if (proposal.itemId !== artifact.itemId || proposal.spaceId !== artifact.spaceId ||
+            proposal.base !== artifact.base || proposal.reason !== artifact.reason) return false;
+        const item = state.items.find(entry => entry.id === proposal.itemId);
+        const candidate = item?.versions.find(version => version.id === proposal.next);
+        if (!candidate || candidate.payload) return false;
+        return candidate.title === artifact.title && candidate.body === artifact.body;
+      });
+      if (!matchesWorkspace) {
+        throw new WorkspaceError(422, 'invalid_publication', 'Only an existing text contribution in this workspace can be published.');
+      }
+      try {
+        const published = await publications.publish(text, digest);
+        return { ...published, authorizedBy: actor.id };
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(502, 'publication_failed', error.message);
+      }
+    },
     async importPublication(actor, base, data) {
+      requireScope(actor, 'propose');
+      parse(revision, base);
+      const { pullRequest, expectedDigest } = parse(
+        z.object({
+          pullRequest: z.string().regex(/^[1-9][0-9]{0,8}$/),
+          expectedDigest: z.string().regex(/^[a-f0-9]{64}$/).optional()
+        }).strict(), data);
+      if (!publications?.read) {
+        throw new WorkspaceError(503, 'publication_unavailable', 'GitHub publication import is not configured.');
+      }
+      let verified;
+      try {
+        verified = await publications.read(pullRequest);
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+      let artifact;
+      try {
+        artifact = validatePublication(verified?.artifact);
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+      const digest = publicationHash(encodePublication(artifact));
+      if (digest !== verified.digest || (expectedDigest && expectedDigest !== digest)) {
+        throw new WorkspaceError(422, 'invalid_publication', 'Public artifact digest mismatch.');
+      }
+      if (typeof verified.repository !== 'string' || !verified.repository ||
+          typeof verified.headSha !== 'string' || !/^[a-f0-9]{40}$/.test(verified.headSha) ||
+          verified.url !== 'https://github.com/' + verified.repository + '/pull/' + pullRequest) {
+        throw new WorkspaceError(422, 'invalid_publication', 'GitHub pull request provenance could not be verified.');
+      }
       return write(actor, 'propose', base, 'contribution.import', state => {
-        const url = parse(z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9][0-9]*$/), data?.url);
-        let artifact;
-        try {
-          artifact = validatePublication(data?.artifact);
-        } catch (error) {
-          throw new WorkspaceError(422, 'invalid_publication', error.message);
-        }
-        const digest = publicationHash(encodePublication(artifact));
-        if (digest !== data.digest) throw new WorkspaceError(422, 'invalid_publication', 'Public artifact digest mismatch.');
-        const existing = state.proposals.find(proposal => proposal.source?.digest === digest);
+        const existing = state.proposals.find(proposal =>
+          proposal.source?.verified === true && proposal.source?.digest === digest);
         if (existing) return { state, skip: true, result: { id: existing.id, status: existing.status } };
-        return { state, result: addProposal(state, actor, artifact, { type: 'github-pull-request', url, digest }) };
+        return {
+          state,
+          result: addProposal(state, actor, artifact, {
+            type: 'github-pull-request',
+            verified: true,
+            repository: verified.repository,
+            pullRequest: Number(pullRequest),
+            url: verified.url,
+            digest,
+            headSha: verified.headSha,
+            verifiedAt: isoNow()
+          })
+        };
       });
     },
     async decide(actor, base, data) {

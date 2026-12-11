@@ -36,6 +36,8 @@ export function connectWorkspace(env) {
     propose: (revision, data) => request('/contributions', { revision, data }),
     decide: (revision, data) => request('/contributions/decision', { revision, data }),
     publicArtifact: id => request('/contributions/public/' + encodeURIComponent(id)),
+    reviewPublication: number => request('/contributions/remote/' + encodeURIComponent(number)),
+    publishPublication: data => request('/contributions/publish', { data }),
     importPublication: (revision, data) => request('/contributions/import', { revision, data }),
     migration: data => request('/migration/preview', { data }),
     import: (revision, data) => request('/migration/import', { revision, data }),

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { allScopes, createCredential, runtimePaths } from './access.js';
 import { connectWorkspace } from './client.js';
-import { encodePublication, githubPublications, publicationHash } from './publication.js';
+import { encodePublication, publicationHash } from './publication.js';
 
 const [command, first, second] = process.argv.slice(2);
 const usage = `Concresco workspace
@@ -42,12 +42,11 @@ async function main() {
     return { file: second, digest: publicationHash(text) };
   }
   if (command === 'share-publish') {
-    return githubPublications(process.env.CONCRESCO_PUBLIC_REPO).publish(await readFile(first, 'utf8'), second);
+    return app.publishPublication({ text: await readFile(first, 'utf8'), digest: second });
   }
-  if (command === 'share-review' || command === 'share-import') {
-    const publication = await githubPublications(process.env.CONCRESCO_PUBLIC_REPO).read(first);
-    if (command === 'share-review') return publication;
-    return app.importPublication(second || (await app.snapshot()).revision, publication);
+  if (command === 'share-review') return app.reviewPublication(first);
+  if (command === 'share-import') {
+    return app.importPublication(second || (await app.snapshot()).revision, { pullRequest: first });
   }
   if (command === 'inspect') {
     const { revision, state, operation } = await app.snapshot();

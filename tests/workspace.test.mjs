@@ -288,3 +288,78 @@ test('CLI backup, validate and import restore a workspace into a fresh instance'
   const restored = await connectWorkspace(targetEnv).snapshot();
   assert.deepEqual(restored.state, original.state);
 });
+
+test('browserSave protects relations, structure proposals, structure head, and blocks forged external provenance', async t => {
+  const { directory } = await temporary(t);
+  const app = createWorkspace(await openStore(directory));
+  const initialized = await app.import(owner, initialRevision, fixture());
+  const current = await app.snapshot(owner);
+
+  const deletedRelation = structuredClone(current.state);
+  deletedRelation.relations.pop();
+  await assert.rejects(app.browserSave(owner, initialized.revision, deletedRelation), { code: 'history_rewrite' });
+
+  const rewrittenRelation = structuredClone(current.state);
+  rewrittenRelation.relations[0].type = '篡改关系';
+  await assert.rejects(app.browserSave(owner, initialized.revision, rewrittenRelation), { code: 'history_rewrite' });
+
+  const withOpenStruct = structuredClone(current.state);
+  const concrescoSpace = withOpenStruct.spaces.find(s => s.id === 'concresco');
+  const newRevId = 'struct-rev-2';
+  concrescoSpace.structure.revisions.push({
+    id: newRevId, parent: concrescoSpace.structure.head, parts: [], reason: 'Propose empty layout',
+    author: 'spoofed', at: '2026-12-12T00:00:00.000Z'
+  });
+  concrescoSpace.structure.proposals.push({ revisionId: newRevId, status: 'open' });
+  const savedOpen = await app.browserSave(owner, initialized.revision, withOpenStruct);
+
+  const deletedStructProposal = structuredClone(savedOpen.state);
+  deletedStructProposal.spaces.find(s => s.id === 'concresco').structure.proposals.pop();
+  await assert.rejects(app.browserSave(owner, savedOpen.revision, deletedStructProposal), { code: 'invalid_workspace' });
+  deletedStructProposal.spaces.find(s => s.id === 'concresco').structure.revisions.pop();
+  await assert.rejects(app.browserSave(owner, savedOpen.revision, deletedStructProposal), { code: 'history_rewrite' });
+
+  const preDecidedStruct = structuredClone(savedOpen.state);
+  const sPre = preDecidedStruct.spaces.find(s => s.id === 'concresco');
+  sPre.structure.revisions.push({
+    id: 'struct-rev-pre', parent: sPre.structure.head, parts: [], reason: 'Skip open',
+    author: 'spoofed', at: '2026-12-12T00:00:00.000Z'
+  });
+  sPre.structure.proposals.push({
+    revisionId: 'struct-rev-pre', status: 'kept', decidedBy: 'someone', decidedAt: '2026-12-12T00:00:00.000Z'
+  });
+  await assert.rejects(app.browserSave(owner, savedOpen.revision, preDecidedStruct), { code: 'history_rewrite' });
+
+  const forgedSource = structuredClone(savedOpen.state);
+  forgedSource.items[0].versions.push({
+    id: 'forged-v2', parent: 'product-v1', title: 'Forged', body: 'Forged body', author: 'spoof', at: '2026-12-12T00:00:00.000Z'
+  });
+  forgedSource.proposals.push({
+    id: 'forged-p1', spaceId: 'concresco', itemId: 'product', base: 'product-v1', next: 'forged-v2',
+    reason: 'Spoofed GitHub origin', status: 'open', author: 'spoof', at: '2026-12-12T00:00:00.000Z',
+    source: { type: 'github-pull-request', verified: true, url: 'https://github.com/example/test/pull/1' }
+  });
+  await assert.rejects(app.browserSave(owner, savedOpen.revision, forgedSource), { code: 'invalid_publication' });
+
+  const adoptStruct = structuredClone(savedOpen.state);
+  const sAdopt = adoptStruct.spaces.find(s => s.id === 'concresco');
+  sAdopt.structure.head = newRevId;
+  Object.assign(sAdopt.structure.proposals.find(p => p.revisionId === newRevId), {
+    status: 'adopted', decidedBy: 'client-claim', decidedAt: '2026-12-12T00:00:00.000Z'
+  });
+  adoptStruct.relations.push({ id: 'rel-added', from: 'product', to: 'architecture', type: '补充关系' });
+  const savedAdopted = await app.browserSave(owner, savedOpen.revision, adoptStruct);
+  const adoptedProp = savedAdopted.state.spaces.find(s => s.id === 'concresco').structure.proposals
+    .find(p => p.revisionId === newRevId);
+  assert.equal(adoptedProp.decidedBy, owner.id);
+  assert.equal(savedAdopted.state.spaces.find(s => s.id === 'concresco').structure.head, newRevId);
+
+  const rolledBackHead = structuredClone(savedAdopted.state);
+  rolledBackHead.spaces.find(s => s.id === 'concresco').structure.head = 'concresco-structure-v1';
+  await assert.rejects(app.browserSave(owner, savedAdopted.revision, rolledBackHead), { code: 'history_rewrite' });
+
+  const rewriteDecided = structuredClone(savedAdopted.state);
+  rewriteDecided.spaces.find(s => s.id === 'concresco').structure.proposals
+    .find(p => p.revisionId === newRevId).decidedBy = 'forged-actor';
+  await assert.rejects(app.browserSave(owner, savedAdopted.revision, rewriteDecided), { code: 'history_rewrite' });
+});

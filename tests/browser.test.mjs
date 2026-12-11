@@ -145,5 +145,22 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     await page.getByRole('status').getByText('导入已完成。').waitFor();
     const afterImport = await ownerApi.search('浏览器导入预览记录');
     assert.equal(afterImport.records.length, 1);
+
+    await page.getByRole('button', { name: /Concresco 自身/ }).click();
+    await page.getByRole('button', { name: '＋ 编辑结构草案' }).click();
+    await page.getByRole('button', { name: '＋ 新部分' }).click();
+    await page.getByLabel('为什么改变这一结构？').fill('验证结构提案与采用历史保护');
+    await page.getByRole('button', { name: '提交结构提议' }).click();
+    await page.getByRole('status').getByText('结构提议已提交，当前结构未改变。').waitFor();
+    await page.locator('.proposal-row').filter({ hasText: '验证结构提案与采用历史保护' })
+      .getByRole('button', { name: '比较结构' }).click();
+    await page.getByRole('button', { name: '采用结构' }).click();
+    await page.getByRole('status').getByText('新结构已采用，记录内容与其他空间不变。').waitFor();
+    const afterStruct = await ownerApi.snapshot();
+    const concrescoSpace = afterStruct.state.spaces.find(s => s.id === 'concresco');
+    const lastStructProposal = concrescoSpace.structure.proposals.at(-1);
+    assert.equal(lastStructProposal.status, 'adopted');
+    assert.equal(lastStructProposal.decidedBy, 'browser-owner');
+    assert.equal(concrescoSpace.structure.head, lastStructProposal.revisionId);
     assert.deepEqual(errors, []);
   });

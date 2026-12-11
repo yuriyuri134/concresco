@@ -7,6 +7,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { authenticate, runtimePaths } from './access.js';
 import { createMcpServer } from './mcp.js';
+import { githubPublications } from './publication.js';
 import { openStore, WorkspaceError } from './store.js';
 import { createWorkspace } from './workspace.js';
 
@@ -84,6 +85,8 @@ async function api(workspace, actor, request, url) {
     if (checkpoint) return workspace.checkpoint(actor, checkpoint);
     const publication = pathId('/contributions/public/', path);
     if (publication) return workspace.publicArtifact(actor, publication);
+    const remote = pathId('/contributions/remote/', path);
+    if (remote) return workspace.reviewPublication(actor, remote);
     const contribution = pathId('/contributions/', path);
     if (contribution) return workspace.comparison(actor, contribution);
   }
@@ -98,6 +101,7 @@ async function api(workspace, actor, request, url) {
     if (path === '/calculations') return workspace.runCalculation(actor, revision, data);
     if (path === '/contributions') return workspace.propose(actor, revision, data);
     if (path === '/contributions/decision') return workspace.decide(actor, revision, data);
+    if (path === '/contributions/publish') return workspace.publishContribution(actor, data);
     if (path === '/contributions/import') return workspace.importPublication(actor, revision, data);
     if (path === '/migration/preview') return workspace.migration(actor, data);
     if (path === '/migration/import') return workspace.import(actor, revision, data);
@@ -105,8 +109,9 @@ async function api(workspace, actor, request, url) {
   throw new WorkspaceError(404, 'not_found', 'Unknown application endpoint.');
 }
 
-export async function startServer({ directory, access, port = 8000 }) {
-  const workspace = createWorkspace(await openStore(directory));
+export async function startServer({ directory, access, port = 8000, publicRepo, publications } = {}) {
+  const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
+  const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
   const identity = new AsyncLocalStorage();
   const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
   const server = createServer(async (request, response) => {
