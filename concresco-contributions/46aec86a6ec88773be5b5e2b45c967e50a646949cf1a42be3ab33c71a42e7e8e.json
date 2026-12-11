@@ -1,0 +1,9 @@
+{
+  "format": "concresco-contribution-v1",
+  "itemId": "v04-public-acceptance-record",
+  "spaceId": "v04-public-acceptance-space",
+  "base": "v04-public-acceptance-record-v1",
+  "title": "Synthetic acceptance probe - Concresco public contribution bridge",
+  "body": "This synthetic research revision verifies the Concresco GitHub publication and browser adoption path. No real workspace content is included.",
+  "reason": "Public acceptance fixture for Concresco Issue #1."
+}
