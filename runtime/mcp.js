@@ -41,7 +41,10 @@ export function createMcpServer(app) {
     const { revision, state } = await app.snapshot();
     const space = state.spaces.find(space => space.id === spaceId);
     if (!space) throw new WorkspaceError(404, 'not_found', 'Space not found.');
-    return { revision, space, contributions: state.proposals.filter(p => p.spaceId === spaceId) };
+    const shared = new Set(space.refs.map(r => r.itemId));
+    const related = state.proposals.filter(p => p.status === 'open' && p.spaceId !== spaceId && shared.has(p.itemId));
+    return { revision, space, contributions: state.proposals.filter(p => p.spaceId === spaceId),
+      relatedCount: related.length, related: related.slice(0, 50).map(({id, spaceId, itemId, base, next}) => ({id, spaceId, itemId, base, next})) };
   }
   server.registerResource('workspace', 'concresco://workspace/overview',
     { title: 'Workspace overview', mimeType: json }, async uri => {
@@ -115,7 +118,10 @@ export function createMcpServer(app) {
       const { revision, state } = await app.snapshot();
       return {
         revision,
-        spaces: state.spaces.map(({ id, name, refs }) => ({ id, name, recordCount: refs.length })),
+        spaces: state.spaces.map(({ id, name, refs }) => ({ id, name, recordCount: refs.length,
+          openProposals: state.proposals.filter(p => p.spaceId === id && p.status === 'open').length })),
+        pending: state.proposals.filter(p => p.status === 'open').reverse().slice(0, 25)
+          .map(({id, spaceId, itemId, base, next, author}) => ({id, spaceId, itemId, base, next, author})),
         records: state.items.length,
         openProposals: state.proposals.filter(p => p.status === 'open').length
       };
@@ -154,7 +160,7 @@ export function createMcpServer(app) {
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
     revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
-  tool('concresco_propose', 'Propose a new record version in a space for human review.',
+  tool('concresco_propose', 'Propose a candidate without adopting it. Optional citations reference earlier versions of this record. Include versionId, stance and optionally a unique exact quote from the LF-normalized body.',
     proposalInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.propose(revision, data));
   tool('concresco_create_space', 'Create an independent space with initial structure.',
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));

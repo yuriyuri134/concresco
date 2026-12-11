@@ -25,7 +25,10 @@ export const revisionInput = z.object({
   itemId: id, parent: id, title, body, note: reason.optional(), payload: z.unknown().optional()
 }).strict();
 export const proposalInput = z.object({
-  itemId: id, spaceId: id, base: id, title, body, reason, payload: z.unknown().optional()
+  itemId: id, spaceId: id, base: id, title, body, reason, payload: z.unknown().optional(),
+  citations: z.array(z.object({
+    versionId: id, stance: z.string().trim().min(1).max(50), quote: z.string().min(1).max(2000).optional()
+  }).strict()).max(12).optional()
 }).strict();
 export const spaceInput = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(5000) }).strict();
 export const referenceInput = z.object({ spaceId: id, itemId: id, versionId: id }).strict();
@@ -294,7 +297,7 @@ function addProposal(state, actor, input, source) {
   });
   state.proposals.push({
     id: proposalId, base: input.base, next: versionId, itemId: item.id, spaceId: space.id,
-    reason: input.reason, status: 'open', author: actor.id, at, ...(source && { source })
+    reason: input.reason, ...(input.citations && { citations: input.citations }), status: 'open', author: actor.id, at, ...(source && { source })
   });
   appendEvent(state, actor, '提交对「' + input.title + '」的贡献', space.id);
   return { id: proposalId, versionId, status: 'open' };

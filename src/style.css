@@ -97,3 +97,5 @@ button.brand{padding:0;border:0}
   .local:has(.dot){font-size:0}
   .local button{font-size:12px}
 }
+.discussion-links{display:grid;gap:6px;margin:12px 0;font-size:13px}
+.discussion-links .notice{margin:0;font-size:13px}

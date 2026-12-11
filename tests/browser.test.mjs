@@ -257,6 +257,7 @@ test('home surfaces sibling proposals, pinned replies and independent synthesis 
     await button('提交提议').click();
     await page.getByText('贡献比较',{exact:true}).waitFor();
     await noOverflow();
+    assert.equal(await page.locator('dialog .discussion-links .notice').count(),2);
     const proposed = await api.snapshot();
     assert.equal(proposed.state.proposals.filter(p=>p.status==='open').length,3);
     assert.deepEqual(proposed.state.spaces.map(s=>s.refs),seed.spaces.map(s=>s.refs));
@@ -269,5 +270,7 @@ test('home surfaces sibling proposals, pinned replies and independent synthesis 
     await page.locator('.proposal-row').filter({hasText:'第二个候选'}).getByText('查看差异').click();
     assert.ok(await button('在本空间采用').isDisabled());
     await page.locator('dialog .reply').getByText('需要进一步复核。').waitFor();
+    await page.locator('dialog .discussion-links').getByText(/后续提议/).click();
+    await page.locator('dialog .diff-line').filter({hasText:'综合两项设想'}).first().waitFor();
     assert.deepEqual(errors,[]);
   });

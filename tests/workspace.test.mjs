@@ -511,3 +511,33 @@ test('MCP responses cite immutable text and cannot use proposal privileges to ap
   assert.equal(found.structuredContent.replies[0].author,'tester-writer');
   assert.deepEqual((await api.record(saved.structuredContent.id)).record.versions[0].replyTo,replyTo);
 });
+
+test('a proposer can find a shared discussion and cite an earlier candidate without adopting',async t=>{
+  const paths=await temporary(t);
+  const running=await service(t,paths);
+  const token=await createCredential(paths.access,'owner',allScopes);
+  const api=connectWorkspace({CONCRESCO_URL:running.origin,CONCRESCO_TOKEN:token});
+  const seed=fixture();
+  seed.spaces[1].refs.push({itemId:'architecture',versionId:'architecture-v1'});
+  const {revision}=await api.import(initialRevision,seed);
+  const agent=await createCredential(paths.access,'reviewer',['read','propose']);
+  const client=new Client({name:'reviewer',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp',running.origin),{
+    requestInit:{headers:{Authorization:'Bearer '+agent}}
+  }));
+  const call=(name,args={})=>client.callTool({name:'concresco_'+name,arguments:args});
+  const overview=(await call('workspace_overview')).structuredContent;
+  assert.equal(overview.pending[0].id,'p-example');
+  const other=(await call('read_space',{id:'economics'})).structuredContent;
+  assert.equal(other.related[0].id,'p-example');
+  assert.equal(other.contributions.length,0);
+  const input={itemId:'architecture',base:'architecture-v1',spaceId:'concresco',revision,title:'New',body:'New idea',reason:'test'};
+  const cite={versionId:'architecture-v2',stance:'补充',quote:'新增设计说明'};
+  for(const c of [{...cite,quote:'不存在的引文'},{...cite,versionId:'product-v1'}]){
+    assert.equal((await call('propose',{...input,citations:[c]})).isError,true);
+  }
+  const result=(await call('propose',{...input,citations:[cite]})).structuredContent;
+  assert.deepEqual((await api.comparison(result.id)).proposal.citations,[cite]);
+  assert.deepEqual((await api.snapshot()).state.spaces.map(s=>s.refs),seed.spaces.map(s=>s.refs));
+});

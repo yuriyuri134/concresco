@@ -48,6 +48,21 @@ function validate(x){
  }
  for(const r of x.relations){if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
  for(const p of x.proposals){if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
+ for(const p of x.proposals){
+   if(p.citations===undefined)continue;
+   if(!Array.isArray(p.citations)||p.citations.length>12)throw Error('提议最多引用 12 处。');
+   const versions=it(p.itemId).versions;
+   const index=versions.findIndex(v=>v.id===p.next);
+   for(const c of p.citations){
+     const source=c&&versions.findIndex(v=>v.id===c.versionId);
+     if(!c||!strings(c.versionId,c.stance)||!c.stance.trim()||c.stance.length>50||source<0||source>=index)
+       throw Error('提议只能引用同一记录中已有的版本。');
+     if(c.quote===undefined)continue;
+     const text=versions[source].body.replace(/\r\n?/g,'\n');
+     if(!strings(c.quote)||!c.quote.trim()||c.quote.length>2000||!text.includes(c.quote)||text.indexOf(c.quote)!==text.lastIndexOf(c.quote))
+       throw Error('请提供能在指定版本正文中唯一定位的原文。');
+   }
+ }
  for(const e of x.events){if(!strings(e.id,e.at,e.text,e.author)||(e.spaceId!==null&&!si.has(e.spaceId)))throw Error('历史记录无效。')}
  for(const sp of x.spaces){if(x.format==='concresco-local-v1')sp.structure=initialStructure(sp,false);validateStructure(sp,ids)}x.format='concresco-local-v3';
  if(!strings(x.author))x.author='本地参与者';if(!x.sim||!Number.isFinite(x.sim.mpc)||!Number.isFinite(x.sim.spend))x.sim={mpc:.65,spend:10};x.sim.mpc=Math.max(0,Math.min(.95,x.sim.mpc));x.sim.spend=Math.max(0,Math.min(100,x.sim.spend));return x;
