@@ -1,0 +1,54 @@
+(function () {
+  'use strict';
+  let token = '';
+  try {
+    token = sessionStorage.getItem('concresco.runtime.credential') || '';
+  } catch {}
+  const app = {
+    enabled: location.protocol === 'http:' || location.protocol === 'https:',
+    revision: null,
+    busy: false,
+    dirty: false
+  };
+  async function request(path, data) {
+    const response = await fetch('/api/v1' + path, {
+      method: data === undefined ? 'GET' : 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: data === undefined ? undefined : JSON.stringify(data),
+      cache: 'no-store',
+      redirect: 'error'
+    });
+    const result = await response.json();
+    if (!response.ok) throw Object.assign(Error(result.message || '工作区请求失败。'), { status: response.status });
+    return result;
+  }
+  app.read = async credential => {
+    const previous = token;
+    if (credential !== undefined) token = credential;
+    try {
+      const result = await request('/workspace');
+      app.revision = result.revision;
+      app.dirty = false;
+      try {
+        sessionStorage.setItem('concresco.runtime.credential', token);
+      } catch {}
+      return result.state;
+    } catch (error) {
+      token = previous;
+      throw error;
+    }
+  };
+  app.save = async state => {
+    const result = await request('/workspace', { revision: app.revision, data: state });
+    app.revision = result.revision;
+    app.dirty = false;
+    return result.state;
+  };
+  app.preview = data => request('/migration/preview', { data });
+  app.head = () => request('/revision');
+  app.import = async (revision, data) => {
+    await request('/migration/import', { revision, data });
+    return app.read();
+  };
+  globalThis.ConcrescoBrowser = app;
+})();
