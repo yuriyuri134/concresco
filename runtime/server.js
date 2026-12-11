@@ -62,8 +62,11 @@ function accessFacade(workspace, actor) {
     search: query => workspace.search(actor, query),
     comparison: id => workspace.comparison(actor, id),
     createRecord: (revision, data) => workspace.createRecord(actor, revision, data),
+    reviseRecord: (revision, data) => workspace.reviseRecord(actor, revision, data),
     createSpace: (revision, data) => workspace.createSpace(actor, revision, data),
     reference: (revision, data) => workspace.reference(actor, revision, data),
+    createRelation: (revision, data) => workspace.createRelation(actor, revision, data),
+    runCalculation: (revision, data) => workspace.runCalculation(actor, revision, data),
     propose: (revision, data) => workspace.propose(actor, revision, data),
     decide: (revision, data) => workspace.decide(actor, revision, data)
   };
@@ -88,8 +91,11 @@ async function api(workspace, actor, request, url) {
     const { revision, data } = await readJson(request);
     if (path === '/workspace') return workspace.browserSave(actor, revision, data);
     if (path === '/records') return workspace.createRecord(actor, revision, data);
+    if (path === '/records/revisions') return workspace.reviseRecord(actor, revision, data);
     if (path === '/spaces') return workspace.createSpace(actor, revision, data);
     if (path === '/spaces/references') return workspace.reference(actor, revision, data);
+    if (path === '/relations') return workspace.createRelation(actor, revision, data);
+    if (path === '/calculations') return workspace.runCalculation(actor, revision, data);
     if (path === '/contributions') return workspace.propose(actor, revision, data);
     if (path === '/contributions/decision') return workspace.decide(actor, revision, data);
     if (path === '/contributions/import') return workspace.importPublication(actor, revision, data);

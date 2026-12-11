@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,10 +166,125 @@ test('HTTP, CLI and both MCP transports share identity, permissions and the pers
   await runtime.stop();
   const restarted = await service(t, paths);
   const restartedApi = connectWorkspace({ ...env, CONCRESCO_URL: restarted.origin });
+  const localhostApi = connectWorkspace({ ...env, CONCRESCO_URL: restarted.origin.replace('127.0.0.1', 'localhost') });
+  assert.equal((await localhostApi.snapshot()).revision, (await restartedApi.snapshot()).revision);
   const after = await restartedApi.snapshot();
   assert.equal(after.state.proposals.find(p => p.id === proposalId).author, 'research-agent');
   assert.equal(after.state.spaces[0].refs.find(r => r.itemId === 'product').versionId, 'product-v1');
   await restartedApi.decide(after.revision, { proposalId, status: 'adopted' });
   assert.equal((await restartedApi.snapshot()).state.spaces[0].refs.find(r => r.itemId === 'product').versionId,
     proposal.structuredContent.versionId);
+});
+
+test('MCP resources, prompts, revisions, relations and bounded calculations enforce permissions and decode URIs', async t => {
+  const paths = await temporary(t);
+  const runtime = await service(t, paths);
+  const ownerToken = await createCredential(paths.access, 'calc-owner', allScopes);
+  const readToken = await createCredential(paths.access, 'calc-reader', ['read']);
+  const writeToken = await createCredential(paths.access, 'calc-writer', ['read', 'write']);
+  const api = connectWorkspace({ CONCRESCO_URL: runtime.origin, CONCRESCO_TOKEN: ownerToken });
+  const seed = fixture();
+  const specialId = '研究 1/alpha';
+  seed.items.push({
+    id: specialId, kind: 'research',
+    versions: [{ id: 'special-v1', parent: null, title: 'Special URI record', body: 'Encoded ID check.', author: 'test', at: '2026-12-12T00:00:00.000Z' }]
+  });
+  const imported = await api.import(initialRevision, seed);
+
+  const readClient = new Client({ name: 'mcp-read', version: '1' });
+  t.after(() => readClient.close());
+  await readClient.connect(new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
+    requestInit: { headers: { Authorization: 'Bearer ' + readToken } }
+  }));
+  const listed = (await readClient.listResources()).resources.map(r => r.uri);
+  const specialUri = 'concresco://workspace/records/' + encodeURIComponent(specialId);
+  assert.ok(listed.includes('concresco://workspace/history'));
+  assert.ok(listed.includes('concresco://workspace/schemas'));
+  assert.ok(listed.includes(specialUri));
+  const decodedResource = await readClient.readResource({ uri: specialUri });
+  assert.equal(JSON.parse(decodedResource.contents[0].text).record.id, specialId);
+  const historyRes = JSON.parse((await readClient.readResource({ uri: 'concresco://workspace/history' })).contents[0].text);
+  assert.equal(historyRes.revision, imported.revision);
+  assert.ok(historyRes.totalEvents >= 1);
+  const schemasRes = JSON.parse((await readClient.readResource({ uri: 'concresco://workspace/schemas' })).contents[0].text);
+  assert.deepEqual(schemasRes.calculations.operations, ['summary', 'multiplier']);
+  const prompt = await readClient.getPrompt({ name: 'research_topic', arguments: { topic: 'Fiscal multiplier', recordId: 'econ-data' } });
+  assert.match(prompt.messages[0].content.text, /Fiscal multiplier/);
+  const historyTool = await readClient.callTool({ name: 'concresco_workspace_history', arguments: { limit: 5 } });
+  assert.equal(historyTool.structuredContent.revision, imported.revision);
+  const deniedCalc = await readClient.callTool({
+    name: 'concresco_run_calculation',
+    arguments: { revision: imported.revision, itemId: 'econ-data', versionId: 'econ-data-v1', operation: 'summary', columns: [1] }
+  });
+  assert.equal(deniedCalc.isError, true);
+  assert.equal(JSON.parse(deniedCalc.content[0].text).code, 'forbidden');
+
+  const writeClient = new Client({ name: 'mcp-writer', version: '1' });
+  t.after(() => writeClient.close());
+  await writeClient.connect(new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
+    requestInit: { headers: { Authorization: 'Bearer ' + writeToken } }
+  }));
+  const revised = await writeClient.callTool({
+    name: 'concresco_revise_record',
+    arguments: {
+      revision: imported.revision, itemId: 'product', parent: 'product-v1',
+      title: 'Branch title', body: 'Independent branch body', note: 'Branch test'
+    }
+  });
+  assert.equal(revised.isError, undefined);
+  const related = await writeClient.callTool({
+    name: 'concresco_create_relation',
+    arguments: { revision: revised.structuredContent.revision, from: specialId, to: 'product', type: '参考' }
+  });
+  assert.equal(related.isError, undefined);
+  const summary = await writeClient.callTool({
+    name: 'concresco_run_calculation',
+    arguments: { revision: related.structuredContent.revision, itemId: 'econ-data', versionId: 'econ-data-v1', operation: 'summary', columns: [1], spaceId: 'economics' }
+  });
+  assert.equal(summary.isError, undefined);
+  assert.equal(summary.structuredContent.payload.run.operation, 'summary');
+  assert.deepEqual(summary.structuredContent.payload.run.input, { itemId: 'econ-data', versionId: 'econ-data-v1' });
+  const multiplier = await writeClient.callTool({
+    name: 'concresco_run_calculation',
+    arguments: { revision: summary.structuredContent.revision, itemId: 'econ-data', versionId: 'econ-data-v1', operation: 'multiplier', columns: [1, 2] }
+  });
+  assert.equal(multiplier.isError, undefined);
+  assert.equal(multiplier.structuredContent.payload.run.operation, 'multiplier');
+  assert.equal(multiplier.structuredContent.payload.rows.length, 3);
+  const snap = await api.snapshot();
+  assert.equal(snap.state.spaces.find(s => s.id === 'concresco').refs.find(r => r.itemId === 'product').versionId, 'product-v1');
+  assert.ok(snap.state.relations.some(r => r.id === related.structuredContent.id && r.type === '参考'));
+  assert.ok(snap.state.relations.some(r => r.id === multiplier.structuredContent.relationId && r.to === 'econ-data'));
+});
+
+test('CLI backup, validate and import restore a workspace into a fresh instance', async t => {
+  const sourcePaths = await temporary(t);
+  const targetPaths = await temporary(t);
+  const scratch = await mkdtemp(join(tmpdir(), 'concresco-cli-backup-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const source = await service(t, sourcePaths);
+  const target = await service(t, targetPaths);
+  const sourceToken = await createCredential(sourcePaths.access, 'backup-owner', allScopes);
+  const targetToken = await createCredential(targetPaths.access, 'restore-owner', allScopes);
+  const cliPath = fileURLToPath(new URL('../runtime/cli.js', import.meta.url));
+  const sourceEnv = { ...process.env, CONCRESCO_URL: source.origin, CONCRESCO_TOKEN: sourceToken };
+  const targetEnv = { ...process.env, CONCRESCO_URL: target.origin, CONCRESCO_TOKEN: targetToken };
+
+  const sourceApi = connectWorkspace(sourceEnv);
+  const imported = await sourceApi.import(initialRevision, fixture());
+  const extra = await sourceApi.createRecord(imported.revision, mainRecord);
+  const backupFile = join(scratch, 'workspace-backup.json');
+  const inspectOut = JSON.parse((await exec(process.execPath, [cliPath, 'inspect'], { env: sourceEnv })).stdout);
+  assert.equal(inspectOut.revision, extra.revision);
+  const backupOut = JSON.parse((await exec(process.execPath, [cliPath, 'backup', backupFile], { env: sourceEnv })).stdout);
+  assert.equal(backupOut.revision, extra.revision);
+
+  const validateOut = JSON.parse((await exec(process.execPath, [cliPath, 'validate', backupFile], { env: targetEnv })).stdout);
+  assert.equal(validateOut.additions.items, fixture().items.length + 1);
+  assert.deepEqual(validateOut.conflicts, []);
+  await exec(process.execPath, [cliPath, 'import', backupFile], { env: targetEnv });
+
+  const original = await sourceApi.snapshot();
+  const restored = await connectWorkspace(targetEnv).snapshot();
+  assert.deepEqual(restored.state, original.state);
 });

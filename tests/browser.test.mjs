@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -74,5 +74,76 @@ test('browser creates a research record, reloads after restart, and reviews an M
     await page.getByRole('status').getByText('已采用新版本，其他空间不受影响。').waitFor();
     const adopted = await api.snapshot();
     assert.equal(adopted.state.proposals.find(entry => entry.itemId === record.id).status, 'adopted');
+    assert.deepEqual(errors, []);
+  });
+
+test('browser rejects stale concurrent writes without data loss and previews JSON imports',
+  { timeout: 40_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'concresco-browser-conflict-'));
+    const paths = { directory: join(root, 'data'), access: join(root, 'access') };
+    const running = await startServer({ ...paths, port: 0 });
+    t.after(async () => {
+      await new Promise(resolve => {
+        running.server.close(resolve);
+        running.server.closeAllConnections();
+      });
+      await rm(root, { recursive: true, force: true });
+    });
+    const owner = await createCredential(paths.access, 'browser-owner', allScopes);
+    const agent = await createCredential(paths.access, 'concurrent-agent', ['read', 'write']);
+    const ownerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: owner });
+    const agentApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: agent });
+    const seeded = await ownerApi.import(initialRevision, globalThis.ConcrescoDomain.seed());
+
+    const browser = await chromium.launch({ channel: process.env.CONCRESCO_BROWSER_CHANNEL || undefined });
+    t.after(() => browser.close());
+    const errors = [];
+    const page = await browser.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(running.origin);
+    await page.getByLabel('工作区凭据').fill(owner);
+    await page.getByRole('button', { name: '连接', exact: true }).click();
+    await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
+
+    await agentApi.createRecord(seeded.revision, {
+      kind: 'research', title: '后台并发记录', body: 'Should not be overwritten by stale browser save.', spaceId: 'concresco'
+    });
+
+    await page.getByRole('button', { name: '＋ 新起点' }).click();
+    await page.getByLabel('标题', { exact: true }).fill('浏览器并发草稿');
+    await page.getByLabel('内容', { exact: true }).fill('Expected to hit 409 conflict.');
+    await page.getByRole('button', { name: '创建记录', exact: true }).click();
+    await page.getByRole('status').getByText('工作区已有更新。草稿仍在本页，可先导出再重新读取。').waitFor();
+    await page.locator('#localStatus').getByText('草稿未保存', { exact: false }).waitFor();
+
+    const afterConflict = await ownerApi.snapshot();
+    assert.equal(afterConflict.state.items.some(i => i.versions.some(v => v.title === '浏览器并发草稿')), false);
+    assert.equal(afterConflict.state.items.some(i => i.versions.some(v => v.title === '后台并发记录')), true);
+
+    await page.getByRole('button', { name: '重新读取' }).click();
+    await page.getByRole('button', { name: '确认重新读取' }).click();
+    await page.getByRole('status').getByText('已读取工作区最新版本。').waitFor();
+    await page.getByRole('button', { name: /全部记录/ }).click();
+    await page.getByText('后台并发记录', { exact: true }).first().waitFor();
+
+    const importFile = join(root, 'additive-import.json');
+    await writeFile(importFile, JSON.stringify({
+      format: 'concresco-local-v3',
+      items: [{
+        id: 'browser-import-probe', kind: 'observation',
+        versions: [{
+          id: 'browser-import-probe-v1', parent: null, title: '浏览器导入预览记录',
+          body: 'Imported cleanly via preview modal.', author: 'exporter', at: '2026-12-12T00:00:00.000Z'
+        }]
+      }],
+      spaces: [], relations: [], proposals: [], events: [], sim: { mpc: 0.65, spend: 10 }, author: 'exporter'
+    }));
+    await page.locator('#importFile').setInputFiles(importFile);
+    await page.getByRole('heading', { name: '工作区导入预览' }).waitFor();
+    await page.getByText('新增 items 1', { exact: false }).waitFor();
+    await page.getByRole('button', { name: '导入新增数据' }).click();
+    await page.getByRole('status').getByText('导入已完成。').waitFor();
+    const afterImport = await ownerApi.search('浏览器导入预览记录');
+    assert.equal(afterImport.records.length, 1);
     assert.deepEqual(errors, []);
   });

@@ -1,11 +1,24 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { pathToFileURL } from 'node:url';
-import { id, revision, recordInput, proposalInput, spaceInput, referenceInput, decisionInput } from './workspace.js';
+import * as z from 'zod/v4';
+import { allScopes } from './access.js';
+import {
+  id, revision, recordInput, revisionInput, proposalInput, spaceInput,
+  referenceInput, relationInput, calculationInput, decisionInput
+} from './workspace.js';
 import { WorkspaceError } from './store.js';
 import { connectWorkspace } from './client.js';
 
 const json = 'application/json';
+
+function decodeParam(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new WorkspaceError(400, 'invalid_path', 'Invalid artifact ID encoding.');
+  }
+}
 
 export function createMcpServer(app) {
   const server = new McpServer({ name: 'Concresco', version: '0.4.0' });
@@ -35,6 +48,21 @@ export function createMcpServer(app) {
       const { revision, state } = await app.snapshot();
       return resource(uri, { revision, spaces: state.spaces.map(({ id, name }) => ({ id, name })), records: state.items.length });
     });
+  server.registerResource('history', 'concresco://workspace/history',
+    { title: 'Recent workspace events and last operation', mimeType: json }, async uri => {
+      const { revision, operation, state } = await app.snapshot();
+      return resource(uri, { revision, operation, totalEvents: state.events.length, events: state.events.slice(0, 100) });
+    });
+  server.registerResource('schemas', 'concresco://workspace/schemas',
+    { title: 'Supported record kinds, table payload, calculations and scopes', mimeType: json }, async uri => {
+      const { kinds } = globalThis.ConcrescoDomain;
+      return resource(uri, {
+        kinds: Object.entries(kinds).map(([key, [label, symbol]]) => ({ kind: key, label, symbol })),
+        tablePayload: { type: 'table', columnTypes: ['text', 'number'], maxColumns: 30, maxRows: 2000 },
+        calculations: { engine: 'concresco-table-v1', operations: ['summary', 'multiplier'] },
+        scopes: allScopes
+      });
+    });
   server.registerResource('record', new ResourceTemplate('concresco://workspace/records/{id}', {
     list: async () => {
       const { state } = await app.snapshot();
@@ -46,7 +74,8 @@ export function createMcpServer(app) {
         }))
       };
     }
-  }), { title: 'Record and version history', mimeType: json }, async (uri, { id }) => resource(uri, await app.record(id)));
+  }), { title: 'Record and version history', mimeType: json },
+  async (uri, { id }) => resource(uri, await app.record(decodeParam(id))));
   server.registerResource('space', new ResourceTemplate('concresco://workspace/spaces/{id}', {
     list: async () => {
       const { state } = await app.snapshot();
@@ -58,11 +87,29 @@ export function createMcpServer(app) {
         }))
       };
     }
-  }), { title: 'Space, references and structure history', mimeType: json }, async (uri, { id }) => resource(uri, await readSpace(id)));
+  }), { title: 'Space, references and structure history', mimeType: json },
+  async (uri, { id }) => resource(uri, await readSpace(decodeParam(id))));
   server.registerPrompt('enter_workspace', { description: 'Orient yourself in a Concresco workspace.' },
     () => ({ messages: [{ role: 'user', content: {
       type: 'text', text: 'Read concresco://workspace/overview. Follow the relevant space and record resources, retaining exact version IDs for citations and contributions.'
     } }] }));
+  server.registerPrompt('research_topic', {
+    description: 'Optional research guide without imposing a fixed workflow.',
+    argsSchema: { topic: id.optional(), recordId: id.optional() }
+  }, ({ topic, recordId } = {}) => ({
+    messages: [{
+      role: 'user',
+      content: {
+        type: 'text',
+        text: [
+          'Concresco has no mandatory workflow; choose the starting points that fit.',
+          topic ? `Focus topic: ${topic}.` : '',
+          recordId ? `Starting record: ${recordId}.` : '',
+          'Inspect workspace overview, relevant records/spaces, and explicit relations; create branch revisions or space-scoped proposals against the latest revision rather than overwriting adopted versions.'
+        ].filter(Boolean).join(' ')
+      }
+    }]
+  }));
   tool('concresco_workspace_overview', 'Read the current workspace revision, spaces summary, record count, and open proposal count.',
     {}, true, async () => {
       const { revision, state } = await app.snapshot();
@@ -72,6 +119,11 @@ export function createMcpServer(app) {
         records: state.items.length,
         openProposals: state.proposals.filter(p => p.status === 'open').length
       };
+    });
+  tool('concresco_workspace_history', 'Read recent workspace provenance events and the latest operation.',
+    { limit: z.number().int().min(1).max(200).optional() }, true, async ({ limit }) => {
+      const { revision, operation, state } = await app.snapshot();
+      return { revision, operation, totalEvents: state.events.length, events: state.events.slice(0, limit ?? 50) };
     });
   tool('concresco_search', 'Search record titles and bodies. Returns up to fifty matching records.',
     { query: id.optional() }, true, ({ query }) => app.search(query));
@@ -87,12 +139,18 @@ export function createMcpServer(app) {
     });
   tool('concresco_create_record', 'Create a record against the revision returned by a workspace read.',
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
+  tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
+    revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
   tool('concresco_propose', 'Propose a new record version in a space for human review.',
     proposalInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.propose(revision, data));
   tool('concresco_create_space', 'Create an independent space with initial structure.',
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));
   tool('concresco_reference', 'Reference an exact record version from another space.',
     referenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reference(revision, data));
+  tool('concresco_create_relation', 'Create an explicit typed relation between two distinct records.',
+    relationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRelation(revision, data));
+  tool('concresco_run_calculation', 'Run a bounded table calculation (summary or multiplier) on an exact input version.',
+    calculationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.runCalculation(revision, data));
   tool('concresco_compare_contribution', 'Read the base, candidate and current adoption pointer.',
     { id }, true, ({ id }) => app.comparison(id));
   tool('concresco_decide_contribution', 'Adopt a proposal or retain its branch with editor permission.',

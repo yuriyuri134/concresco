@@ -7,6 +7,7 @@ import { groups, WorkspaceError } from './store.js';
 import { encodePublication, publicationHash, validatePublication } from './publication.js';
 
 const { validate, kinds, initialStructure } = globalThis.ConcrescoDomain;
+const { computeTable } = globalThis.ConcrescoTables;
 const isoNow = () => new Date().toISOString();
 export const id = z.string().min(1).max(200);
 export const revision = z.string().regex(/^[a-f0-9]{64}$/);
@@ -16,11 +17,19 @@ const reason = z.string().max(3000);
 export const recordInput = z.object({
   kind: z.enum(Object.keys(kinds)), title, body, spaceId: id.optional(), payload: z.unknown().optional()
 }).strict();
+export const revisionInput = z.object({
+  itemId: id, parent: id, title, body, note: reason.optional(), payload: z.unknown().optional()
+}).strict();
 export const proposalInput = z.object({
   itemId: id, spaceId: id, base: id, title, body, reason, payload: z.unknown().optional()
 }).strict();
 export const spaceInput = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(5000) }).strict();
 export const referenceInput = z.object({ spaceId: id, itemId: id, versionId: id }).strict();
+export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50) }).strict();
+export const calculationInput = z.object({
+  itemId: id, versionId: id, operation: z.enum(['summary', 'multiplier']),
+  columns: z.array(z.number().int().min(0)).min(1).max(2), spaceId: id.optional()
+}).strict();
 export const decisionInput = z.object({ proposalId: id, status: z.enum(['adopted', 'kept']) }).strict();
 
 function parse(schema, input) {
@@ -235,6 +244,20 @@ export function createWorkspace(store) {
         return { state, result: { id: recordId, versionId } };
       });
     },
+    async reviseRecord(actor, base, data) {
+      return write(actor, 'write', base, 'record.revise', state => {
+        const { itemId, parent, title, body, note, payload } = parse(revisionInput, data);
+        const item = find(state.items, itemId);
+        find(item.versions, parent);
+        const versionId = randomUUID();
+        item.versions.push({
+          id: versionId, parent, title, body, ...(payload !== undefined ? { payload } : {}),
+          note: note ?? '', author: actor.id, at: isoNow()
+        });
+        appendEvent(state, actor, '创建分支版本「' + title + '」', null);
+        return { state, result: { itemId, versionId } };
+      });
+    },
     async createSpace(actor, base, data) {
       return write(actor, 'write', base, 'space.create', state => {
         const { name, description } = parse(spaceInput, data);
@@ -259,6 +282,54 @@ export function createWorkspace(store) {
         space.refs.push({ itemId: input.itemId, versionId: input.versionId });
         appendEvent(state, actor, '引用「' + version.title + '」', space.id);
         return { state, result: input };
+      });
+    },
+    async createRelation(actor, base, data) {
+      return write(actor, 'write', base, 'relation.create', state => {
+        const { from, to, type } = parse(relationInput, data);
+        find(state.items, from);
+        find(state.items, to);
+        if (from === to) throw new WorkspaceError(422, 'invalid_relation', 'A relation must connect two distinct records.');
+        const existing = state.relations.find(r => r.from === from && r.to === to && r.type === type);
+        if (existing) return { state, skip: true, result: { id: existing.id, from, to, type } };
+        const relationId = randomUUID();
+        state.relations.push({ id: relationId, from, to, type });
+        appendEvent(state, actor, '建立关系「' + from + '」—' + type + '→「' + to + '」', null);
+        return { state, result: { id: relationId, from, to, type } };
+      });
+    },
+    async runCalculation(actor, base, data) {
+      return write(actor, 'write', base, 'table.calculate', state => {
+        const { itemId, versionId, operation, columns, spaceId } = parse(calculationInput, data);
+        const item = find(state.items, itemId);
+        const version = find(item.versions, versionId);
+        if (version.payload?.type !== 'table') {
+          throw new WorkspaceError(422, 'invalid_calculation', 'Calculation input version must be a native table.');
+        }
+        const space = spaceId ? find(state.spaces, spaceId) : null;
+        let payload;
+        try {
+          payload = computeTable(version.payload, operation, columns);
+        } catch (error) {
+          throw new WorkspaceError(422, 'invalid_calculation', error.message);
+        }
+        const at = isoNow();
+        payload.run = { operation, columns, engine: 'concresco-table-v1', input: { itemId, versionId }, at };
+        const recordId = randomUUID();
+        const resultVersionId = randomUUID();
+        const relationId = randomUUID();
+        const resultTitle = (operation === 'summary' ? '描述统计' : '乘数计算') + ' · ' + version.title;
+        const resultBody = operation === 'summary'
+          ? '对固定数据表版本计算样本数、合计、均值与极值。结果是计算产物。'
+          : '教学公式 ΔY = ΔG / (1 − c)。计算产物，不是现实观测或政策预测。';
+        state.items.push({
+          id: recordId, kind: 'dataset',
+          versions: [{ id: resultVersionId, parent: null, title: resultTitle, body: resultBody, payload, author: actor.id, at }]
+        });
+        if (space) space.refs.push({ itemId: recordId, versionId: resultVersionId });
+        state.relations.push({ id: relationId, from: recordId, to: itemId, type: '计算依赖（确切版本见结果）' });
+        appendEvent(state, actor, '计算「' + resultTitle + '」', spaceId ?? null);
+        return { state, result: { id: recordId, versionId: resultVersionId, relationId, payload } };
       });
     },
     async propose(actor, base, data) {
