@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as z from 'zod/v4';
 
 const exec = promisify(execFile);
@@ -90,17 +91,33 @@ export async function pushPublicationBranch(remote, text, approved, { openPullRe
   }
 }
 
-export function githubPublications(value = 'yuriyuri134/concresco') {
+const transientGhError = /EOF|ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|connection reset|HTTP 50[234]/i;
+const retryDelays = [400, 1000];
+
+export function githubPublications(value = 'yuriyuri134/concresco', options = {}) {
   const repository = repositoryName(value);
   const gitRemote = 'https://github.com/' + repository + '.git';
+  const runGh = options.runGh ?? (args => exec('gh', args, { env: gitEnvironment(), timeout: 60_000, windowsHide: true }));
   async function gh(args) {
-    const { stdout } = await exec('gh', args, { env: gitEnvironment(), timeout: 60_000, windowsHide: true });
+    const { stdout } = await runGh(args);
     return stdout.trim();
+  }
+  async function ghRead(args) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await gh(args);
+      } catch (error) {
+        const detail = [error?.message, error?.stderr].filter(Boolean).join('\n');
+        if (attempt >= 2 || !transientGhError.test(detail)) throw error;
+        const waitMs = options.retryDelayMs ?? retryDelays[attempt];
+        if (waitMs > 0) await delay(waitMs);
+      }
+    }
   }
   return {
     publish: (text, approved) => pushPublicationBranch(gitRemote, text, approved, {
       openPullRequest: async (branch, title, path) => {
-        const existing = await gh(['pr', 'list', '--repo', repository, '--head', branch, '--state', 'all',
+        const existing = await ghRead(['pr', 'list', '--repo', repository, '--head', branch, '--state', 'all',
           '--json', 'url', '--jq', '.[0].url // empty']);
         return existing || gh(['pr', 'create', '--draft', '--repo', repository, '--base', 'main', '--head', branch,
           '--title', 'Concresco contribution: ' + title, '--body', 'Review the approved public artifact at `' + path + '`.']);
@@ -108,8 +125,8 @@ export function githubPublications(value = 'yuriyuri134/concresco') {
     }),
     async read(number) {
       if (!/^[1-9][0-9]{0,8}$/.test(number ?? '')) throw Error('Expected a pull request number.');
-      const pull = JSON.parse(await gh(['api', 'repos/' + repository + '/pulls/' + number]));
-      const files = JSON.parse(await gh(['api', 'repos/' + repository + '/pulls/' + number + '/files?per_page=2']));
+      const pull = JSON.parse(await ghRead(['api', 'repos/' + repository + '/pulls/' + number]));
+      const files = JSON.parse(await ghRead(['api', 'repos/' + repository + '/pulls/' + number + '/files?per_page=2']));
       if (pull.changed_files !== 1 || files.length !== 1 || pull.base.ref !== 'main' || files[0].status !== 'added') {
         throw Error('Expected a pull request that adds exactly one public contribution.');
       }
@@ -118,10 +135,10 @@ export function githubPublications(value = 'yuriyuri134/concresco') {
       if (!shaFormat.test(name) || file.filename !== publicFolder + '/' + name + '.json' || !/^[a-f0-9]{40}$/.test(file.sha)) {
         throw Error('Unrecognized public contribution path.');
       }
-      const blob = JSON.parse(await gh(['api', 'repos/' + repository + '/git/blobs/' + file.sha]));
+      const blob = JSON.parse(await ghRead(['api', 'repos/' + repository + '/git/blobs/' + file.sha]));
       if (blob.encoding !== 'base64' || blob.size > 400_000) throw Error('Invalid public contribution blob.');
       const text = Buffer.from(blob.content, 'base64').toString('utf8');
-      const latestHead = await gh(['api', 'repos/' + repository + '/pulls/' + number, '--jq', '.head.sha']);
+      const latestHead = await ghRead(['api', 'repos/' + repository + '/pulls/' + number, '--jq', '.head.sha']);
       if (latestHead !== pull.head.sha) throw Error('The pull request changed during review. Retry with the current head.');
       return {
         artifact: approvedPublication(text, name),

@@ -107,8 +107,29 @@ test('HTTP, CLI and both MCP transports share identity, permissions and the pers
   await httpClient.connect(http);
   assert.ok((await httpClient.listTools()).tools.some(tool => tool.name === 'concresco_read_record'));
   assert.ok((await httpClient.listPrompts()).prompts.some(prompt => prompt.name === 'enter_workspace'));
+  const listedResources = (await httpClient.listResources()).resources.map(r => r.uri);
+  assert.ok(listedResources.includes('concresco://workspace/overview'));
+  assert.ok(listedResources.includes('concresco://workspace/records/' + encodeURIComponent(created.id)));
+  assert.ok(listedResources.includes('concresco://workspace/spaces/concresco'));
   const resource = await httpClient.readResource({ uri: 'concresco://workspace/overview' });
   assert.equal(JSON.parse(resource.contents[0].text).revision, created.revision);
+  const overview = await httpClient.callTool({ name: 'concresco_workspace_overview', arguments: {} });
+  assert.equal(overview.isError, undefined);
+  assert.equal(overview.structuredContent.revision, created.revision);
+  assert.equal(overview.structuredContent.records, fixture().items.length + 1);
+  assert.ok(overview.structuredContent.spaces.some(space => space.id === 'concresco'));
+  const spaceInfo = await httpClient.callTool({ name: 'concresco_read_space', arguments: { id: 'concresco' } });
+  assert.equal(spaceInfo.isError, undefined);
+  assert.equal(spaceInfo.structuredContent.space.id, 'concresco');
+  const allRelations = await httpClient.callTool({ name: 'concresco_list_relations', arguments: {} });
+  assert.equal(allRelations.isError, undefined);
+  assert.equal(allRelations.structuredContent.total, fixture().relations.length);
+  const filteredRelations = await httpClient.callTool({
+    name: 'concresco_list_relations', arguments: { itemId: 'architecture' }
+  });
+  assert.equal(filteredRelations.isError, undefined);
+  assert.ok(filteredRelations.structuredContent.relations.length > 0);
+  assert.ok(filteredRelations.structuredContent.relations.every(r => r.from === 'architecture' || r.to === 'architecture'));
   const denied = await httpClient.callTool({
     name: 'concresco_create_record', arguments: { revision: created.revision, ...mainRecord }
   });

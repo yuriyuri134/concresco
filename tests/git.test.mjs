@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { encodePublication, publicationHash, pushPublicationBranch } from '../runtime/publication.js';
+import { encodePublication, githubPublications, publicationHash, pushPublicationBranch } from '../runtime/publication.js';
 import { initialRevision, openStore } from '../runtime/store.js';
 import { createWorkspace } from '../runtime/workspace.js';
 
@@ -57,4 +57,68 @@ test('publishes one reviewed artifact on a Git branch and imports it as a pendin
   const again = await workspace.importPublication(actor, imported.revision, incoming);
   assert.equal(again.id, imported.id);
   assert.equal(again.revision, imported.revision);
+});
+
+test('githubPublications retries transient read errors and rejects changed head SHA or multi-file PRs', async () => {
+  const artifact = {
+    format: 'concresco-contribution-v1', itemId: 'product', spaceId: 'concresco', base: 'product-v1',
+    title: 'Retry probe', body: 'Reviewed text', reason: 'Verify transient gh read retry'
+  };
+  const text = encodePublication(artifact);
+  const digest = publicationHash(text);
+  const path = 'concresco-contributions/' + digest + '.json';
+  const blobSha = 'a'.repeat(40);
+  const headSha = 'b'.repeat(40);
+  const encoded = Buffer.from(text, 'utf8').toString('base64');
+
+  let headChecks = 0;
+  const pub = githubPublications('example/test', {
+    retryDelayMs: 0,
+    async runGh(args) {
+      if (args[0] === 'api' && args[1] === 'repos/example/test/pulls/7' && args[2] === '--jq') {
+        headChecks++;
+        if (headChecks === 1) throw Object.assign(Error('Command failed'), { stderr: 'Get "https://api.github.com/repos/example/test/pulls/7": EOF' });
+        return { stdout: headSha + '\n' };
+      }
+      if (args[1] === 'repos/example/test/pulls/7') {
+        return { stdout: JSON.stringify({ changed_files: 1, base: { ref: 'main' }, head: { sha: headSha } }) };
+      }
+      if (args[1] === 'repos/example/test/pulls/7/files?per_page=2') {
+        return { stdout: JSON.stringify([{ filename: path, status: 'added', sha: blobSha }]) };
+      }
+      if (args[1] === 'repos/example/test/git/blobs/' + blobSha) {
+        return { stdout: JSON.stringify({ encoding: 'base64', size: text.length, content: encoded }) };
+      }
+      throw Error('Unexpected gh args: ' + args.join(' '));
+    }
+  });
+  const result = await pub.read('7');
+  assert.equal(headChecks, 2);
+  assert.deepEqual(result.artifact, artifact);
+  assert.equal(result.digest, digest);
+  assert.equal(result.url, 'https://github.com/example/test/pull/7');
+
+  const changedHeadPub = githubPublications('example/test', {
+    retryDelayMs: 0,
+    async runGh(args) {
+      if (args[1] === 'repos/example/test/pulls/7' && args[2] === '--jq') return { stdout: 'c'.repeat(40) };
+      if (args[1] === 'repos/example/test/pulls/7') return { stdout: JSON.stringify({ changed_files: 1, base: { ref: 'main' }, head: { sha: headSha } }) };
+      if (args[1] === 'repos/example/test/pulls/7/files?per_page=2') return { stdout: JSON.stringify([{ filename: path, status: 'added', sha: blobSha }]) };
+      if (args[1] === 'repos/example/test/git/blobs/' + blobSha) return { stdout: JSON.stringify({ encoding: 'base64', size: text.length, content: encoded }) };
+      throw Error('Unexpected gh args');
+    }
+  });
+  await assert.rejects(changedHeadPub.read('7'), /changed during review/);
+
+  const multiFilePub = githubPublications('example/test', {
+    retryDelayMs: 0,
+    async runGh(args) {
+      if (args[1] === 'repos/example/test/pulls/7') return { stdout: JSON.stringify({ changed_files: 2, base: { ref: 'main' }, head: { sha: headSha } }) };
+      if (args[1] === 'repos/example/test/pulls/7/files?per_page=2') {
+        return { stdout: JSON.stringify([{ filename: path, status: 'added', sha: blobSha }, { filename: 'extra.json', status: 'added', sha: blobSha }]) };
+      }
+      throw Error('Unexpected gh args');
+    }
+  });
+  await assert.rejects(multiFilePub.read('7'), /adds exactly one public contribution/);
 });

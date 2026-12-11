@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { pathToFileURL } from 'node:url';
 import { id, revision, recordInput, proposalInput, spaceInput, referenceInput, decisionInput } from './workspace.js';
+import { WorkspaceError } from './store.js';
 import { connectWorkspace } from './client.js';
 
 const json = 'application/json';
@@ -23,28 +24,67 @@ export function createMcpServer(app) {
         }
       });
   }
+  async function readSpace(spaceId) {
+    const { revision, state } = await app.snapshot();
+    const space = state.spaces.find(space => space.id === spaceId);
+    if (!space) throw new WorkspaceError(404, 'not_found', 'Space not found.');
+    return { revision, space, contributions: state.proposals.filter(p => p.spaceId === spaceId) };
+  }
   server.registerResource('workspace', 'concresco://workspace/overview',
     { title: 'Workspace overview', mimeType: json }, async uri => {
       const { revision, state } = await app.snapshot();
       return resource(uri, { revision, spaces: state.spaces.map(({ id, name }) => ({ id, name })), records: state.items.length });
     });
-  server.registerResource('record', new ResourceTemplate('concresco://workspace/records/{id}', { list: undefined }),
-    { title: 'Record and version history', mimeType: json }, async (uri, { id }) => resource(uri, await app.record(id)));
-  server.registerResource('space', new ResourceTemplate('concresco://workspace/spaces/{id}', { list: undefined }),
-    { title: 'Space, references and structure history', mimeType: json }, async (uri, { id }) => {
-      const { revision, state } = await app.snapshot();
-      const space = state.spaces.find(space => space.id === id);
-      if (!space) throw Error('Space not found.');
-      return resource(uri, { revision, space, contributions: state.proposals.filter(p => p.spaceId === id) });
-    });
+  server.registerResource('record', new ResourceTemplate('concresco://workspace/records/{id}', {
+    list: async () => {
+      const { state } = await app.snapshot();
+      return {
+        resources: state.items.slice(0, 50).map(item => ({
+          uri: 'concresco://workspace/records/' + encodeURIComponent(item.id),
+          name: item.versions.at(-1)?.title || item.id,
+          mimeType: json
+        }))
+      };
+    }
+  }), { title: 'Record and version history', mimeType: json }, async (uri, { id }) => resource(uri, await app.record(id)));
+  server.registerResource('space', new ResourceTemplate('concresco://workspace/spaces/{id}', {
+    list: async () => {
+      const { state } = await app.snapshot();
+      return {
+        resources: state.spaces.slice(0, 50).map(space => ({
+          uri: 'concresco://workspace/spaces/' + encodeURIComponent(space.id),
+          name: space.name,
+          mimeType: json
+        }))
+      };
+    }
+  }), { title: 'Space, references and structure history', mimeType: json }, async (uri, { id }) => resource(uri, await readSpace(id)));
   server.registerPrompt('enter_workspace', { description: 'Orient yourself in a Concresco workspace.' },
     () => ({ messages: [{ role: 'user', content: {
       type: 'text', text: 'Read concresco://workspace/overview. Follow the relevant space and record resources, retaining exact version IDs for citations and contributions.'
     } }] }));
+  tool('concresco_workspace_overview', 'Read the current workspace revision, spaces summary, record count, and open proposal count.',
+    {}, true, async () => {
+      const { revision, state } = await app.snapshot();
+      return {
+        revision,
+        spaces: state.spaces.map(({ id, name, refs }) => ({ id, name, recordCount: refs.length })),
+        records: state.items.length,
+        openProposals: state.proposals.filter(p => p.status === 'open').length
+      };
+    });
   tool('concresco_search', 'Search record titles and bodies. Returns up to fifty matching records.',
     { query: id.optional() }, true, ({ query }) => app.search(query));
   tool('concresco_read_record', 'Read a record and its immutable versions.',
     { id }, true, ({ id }) => app.record(id));
+  tool('concresco_read_space', 'Read a space, its references, structure history, and proposals.',
+    { id }, true, ({ id }) => readSpace(id));
+  tool('concresco_list_relations', 'List explicit relations in the workspace, optionally filtered by record ID.',
+    { itemId: id.optional() }, true, async ({ itemId }) => {
+      const { revision, state } = await app.snapshot();
+      const relations = itemId ? state.relations.filter(r => r.from === itemId || r.to === itemId) : state.relations;
+      return { revision, total: relations.length, relations: relations.slice(0, 200) };
+    });
   tool('concresco_create_record', 'Create a record against the revision returned by a workspace read.',
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_propose', 'Propose a new record version in a space for human review.',
