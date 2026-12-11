@@ -1,0 +1,172 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import { createMcpHandler } from '@modelcontextprotocol/server';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { authenticate, runtimePaths } from './access.js';
+import { createMcpServer } from './mcp.js';
+import { githubPublications } from './publication.js';
+import { openStore, WorkspaceError } from './store.js';
+import { createWorkspace } from './workspace.js';
+
+const maxBody = 16 * 1024 * 1024;
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/src/style.css', ['src/style.css', 'text/css; charset=utf-8']],
+  ...['data-table.js', 'domain.js', 'browser-workspace.js', 'app.js'].map(file =>
+    ['/src/' + file, ['src/' + file, 'text/javascript; charset=utf-8']])
+]);
+
+function json(response, status, value) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(value));
+}
+
+async function readJson(request) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
+    throw new WorkspaceError(415, 'invalid_content_type', 'Use application/json.');
+  }
+  if (Number(request.headers['content-length']) > maxBody) {
+    throw new WorkspaceError(413, 'request_too_large', 'Workspace request exceeds 16 MiB.');
+  }
+  let length = 0;
+  const buffers = [];
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > maxBody) throw new WorkspaceError(413, 'request_too_large', 'Workspace request exceeds 16 MiB.');
+    buffers.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Expected a JSON object.');
+    return data;
+  } catch (error) {
+    throw new WorkspaceError(400, 'invalid_json', 'Invalid JSON request: ' + error.message);
+  }
+}
+
+function pathId(prefix, path) {
+  if (!path.startsWith(prefix) || path.slice(prefix.length).includes('/')) return null;
+  try {
+    return decodeURIComponent(path.slice(prefix.length));
+  } catch {
+    throw new WorkspaceError(400, 'invalid_path', 'Invalid artifact ID encoding.');
+  }
+}
+
+function accessFacade(workspace, actor) {
+  return {
+    snapshot: () => workspace.snapshot(actor),
+    record: id => workspace.record(actor, id),
+    search: query => workspace.search(actor, query),
+    comparison: id => workspace.comparison(actor, id),
+    createRecord: (revision, data) => workspace.createRecord(actor, revision, data),
+    reviseRecord: (revision, data) => workspace.reviseRecord(actor, revision, data),
+    createSpace: (revision, data) => workspace.createSpace(actor, revision, data),
+    reference: (revision, data) => workspace.reference(actor, revision, data),
+    unreference: (revision, data) => workspace.unreference(actor, revision, data),
+    createRelation: (revision, data) => workspace.createRelation(actor, revision, data),
+    runCalculation: (revision, data) => workspace.runCalculation(actor, revision, data),
+    propose: (revision, data) => workspace.propose(actor, revision, data),
+    decide: (revision, data) => workspace.decide(actor, revision, data)
+  };
+}
+
+async function api(workspace, actor, request, url) {
+  const path = url.pathname.slice('/api/v1'.length);
+  if (request.method === 'GET') {
+    if (path === '/workspace') return workspace.snapshot(actor);
+    if (path === '/revision') return workspace.head(actor);
+    if (path === '/records') return workspace.search(actor, url.searchParams.get('q') ?? '');
+    const record = pathId('/records/', path);
+    if (record) return workspace.record(actor, record);
+    const checkpoint = pathId('/checkpoints/', path);
+    if (checkpoint) return workspace.checkpoint(actor, checkpoint);
+    const publication = pathId('/contributions/public/', path);
+    if (publication) return workspace.publicArtifact(actor, publication);
+    const remote = pathId('/contributions/remote/', path);
+    if (remote) return workspace.reviewPublication(actor, remote);
+    const contribution = pathId('/contributions/', path);
+    if (contribution) return workspace.comparison(actor, contribution);
+  }
+  if (request.method === 'POST') {
+    const { revision, data } = await readJson(request);
+    if (path === '/workspace') return workspace.browserSave(actor, revision, data);
+    if (path === '/records') return workspace.createRecord(actor, revision, data);
+    if (path === '/records/revisions') return workspace.reviseRecord(actor, revision, data);
+    if (path === '/spaces') return workspace.createSpace(actor, revision, data);
+    if (path === '/spaces/references') return workspace.reference(actor, revision, data);
+    if (path === '/spaces/unreference') return workspace.unreference(actor, revision, data);
+    if (path === '/relations') return workspace.createRelation(actor, revision, data);
+    if (path === '/calculations') return workspace.runCalculation(actor, revision, data);
+    if (path === '/contributions') return workspace.propose(actor, revision, data);
+    if (path === '/contributions/decision') return workspace.decide(actor, revision, data);
+    if (path === '/contributions/publish') return workspace.publishContribution(actor, data);
+    if (path === '/contributions/import') return workspace.importPublication(actor, revision, data);
+    if (path === '/migration/preview') return workspace.migration(actor, data);
+    if (path === '/migration/import') return workspace.import(actor, revision, data);
+  }
+  throw new WorkspaceError(404, 'not_found', 'Unknown application endpoint.');
+}
+
+export async function startServer({ directory, access, port = 8000, publicRepo, publications } = {}) {
+  const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
+  const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
+  const identity = new AsyncLocalStorage();
+  const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
+  const server = createServer(async (request, response) => {
+    try {
+      const port = server.address().port;
+      const address = request.headers.host;
+      if (!['127.0.0.1:' + port, 'localhost:' + port].includes(address) ||
+          request.headers.origin && request.headers.origin !== 'http://' + address) {
+        throw new WorkspaceError(403, 'invalid_origin', 'Use the service’s loopback address.');
+      }
+      const url = new URL(request.url, 'http://' + address);
+      response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.setHeader('Content-Security-Policy',
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'");
+      if (url.pathname.startsWith('/api/v1/') || url.pathname === '/mcp') {
+        const actor = await authenticate(access, request.headers.authorization);
+        if (url.pathname === '/mcp') {
+          if (Number(request.headers['content-length']) > maxBody) {
+            throw new WorkspaceError(413, 'request_too_large', 'MCP request exceeds 16 MiB.');
+          }
+          await identity.run(actor, () => mcp(request, response));
+        } else {
+          json(response, 200, await api(workspace, actor, request, url));
+        }
+        return;
+      }
+      const asset = assets.get(url.pathname);
+      if (request.method !== 'GET' || !asset) throw new WorkspaceError(404, 'not_found', 'No such page.');
+      const [file, type] = asset;
+      response.setHeader('Content-Type', type);
+      response.end(await readFile(new URL('../' + file, import.meta.url)));
+    } catch (error) {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      const failure = error instanceof WorkspaceError ? error : null;
+      if (!failure) console.error(error);
+      if (failure?.status === 401) response.setHeader('WWW-Authenticate', 'Bearer realm="Concresco"');
+      json(response, failure?.status ?? 500, {
+        error: failure?.code ?? 'internal_error',
+        message: failure?.message ?? 'The workspace could not complete the request.',
+        details: failure?.details
+      });
+    }
+  });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, origin: 'http://127.0.0.1:' + server.address().port };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { origin } = await startServer({ ...runtimePaths(), port: Number(process.env.CONCRESCO_PORT ?? 8000) });
+  console.log('Concresco: ' + origin);
+}

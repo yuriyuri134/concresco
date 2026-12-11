@@ -6,9 +6,11 @@
 <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true"></span>Concresco <span class="version">v0.3 · native representations</span></div><div class="header-right"><span class="local" id="localStatus"><span class="dot"></span>本地工作环境</span><button class="small hide-small" data-act="import">导入</button><button class="small" data-act="export">导出</button><button class="small" data-act="about">关于</button></div></header>
+<header><button class="brand flat" data-act="home" aria-label="返回总览"><span class="mark" aria-hidden="true"></span>Concresco <span class="version">v0.4</span></button><div class="header-right"><span class="local" id="localStatus"><span class="dot"></span>本地工作环境</span><button class="small hide-small" data-act="import">导入</button><button class="small" data-act="export">导出</button><button class="small" data-act="about">关于</button></div></header>
 <div class="layout"><aside class="sidebar" id="sidebar"></aside><main class="main" id="main"></main><aside class="detail" id="detail"></aside></div><div class="mobile-overlay" id="overlay" data-act="close-detail"></div>
 <dialog id="dialog" aria-labelledby="modalTitle"></dialog><div id="toast" role="status" class="toast"></div><input id="importFile" type="file" accept="application/json,.json" hidden>
 <script src="src/data-table.js"></script>
+<script src="src/domain.js"></script>
+<script src="src/browser-workspace.js"></script>
 <script src="src/app.js"></script>
 </body></html>

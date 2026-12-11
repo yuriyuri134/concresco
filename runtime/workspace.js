@@ -1,0 +1,656 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
+import * as z from 'zod/v4';
+import '../src/data-table.js';
+import '../src/domain.js';
+import { groups, WorkspaceError } from './store.js';
+import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
+
+const { validate, kinds, initialStructure } = globalThis.ConcrescoDomain;
+const { computeTable } = globalThis.ConcrescoTables;
+const isoNow = () => new Date().toISOString();
+export const id = z.string().min(1).max(200);
+export const revision = z.string().regex(/^[a-f0-9]{64}$/);
+const title = z.string().trim().min(1).max(160);
+const body = z.string().max(50_000);
+const reason = z.string().max(3000);
+export const recordInput = z.object({
+  kind: z.enum(Object.keys(kinds)), title, body, spaceId: id.optional(), payload: z.unknown().optional(),
+  replyTo: z.object({
+    itemId: id, versionId: id, stance: z.string().trim().min(1).max(50),
+    stepId:id.optional(), quote: body.optional(), start: z.number().int().nonnegative().optional()
+  }).strict().optional()
+}).strict();
+export const revisionInput = z.object({
+  itemId: id, parent: id, title, body, note: reason.optional(), payload: z.unknown().optional()
+}).strict();
+
+const description=z.string().min(1).max(1000);
+const journeyInput=z.object({
+  now:z.string().min(1).max(800),open:z.string().min(1).max(500),note:description.optional(),
+  steps:z.array(z.object({
+    id,when:id,title:id,before:description,insight:description,after:description,
+    basis:z.enum(['documented','inferred','open']).describe('Evidence for influence: explicit link, interpretation or unresolved.'),
+    parents:z.array(id).max(12).describe('IDs of earlier steps in this account that influenced this step.'),
+    people:z.array(z.object({name:z.string().min(1).max(80),action:z.string().min(1).max(500)}).strict()).min(1).max(12),
+    sources:z.array(z.union([
+      z.object({kind:z.literal('record'),label:id,itemId:id,versionId:id}).strict(),
+      z.object({kind:z.enum(['excerpt','commit','observation']),label:id,
+        locator:z.string().min(1).max(500).describe('Line range, hex commit ID or observation context'),
+        text:z.string().min(1).max(2000)}).strict()
+    ])).min(1).max(12)
+  }).strict()).min(1).max(80)
+}).strict();
+
+export const proposalInput = z.object({
+  journey:journeyInput.optional(),
+  itemId: id, spaceId: id, base: id, title, body, reason, payload: z.unknown().optional(),
+  citations: z.array(z.object({
+    versionId: id, stance: z.string().trim().min(1).max(50), quote: z.string().min(1).max(2000).optional()
+  }).strict()).max(12).optional()
+}).strict();
+export const spaceInput = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(5000) }).strict();
+export const referenceInput = z.object({ spaceId: id, itemId: id, versionId: id }).strict();
+export const unreferenceInput = z.object({ spaceId: id, itemId: id }).strict();
+export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50) }).strict();
+export const calculationInput = z.object({
+  itemId: id, versionId: id, operation: z.enum(['summary', 'multiplier']),
+  columns: z.array(z.number().int().min(0)).min(1).max(2), spaceId: id.optional()
+}).strict();
+export const decisionInput = z.object({ proposalId: id, status: z.enum(['adopted', 'kept']) }).strict();
+
+function parse(schema, input) {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    throw new WorkspaceError(422, 'invalid_input', 'Check the supplied fields.', result.error.issues);
+  }
+  return result.data;
+}
+
+function normalized(value) {
+  try {
+    const state = validate(structuredClone(value));
+    for (const key of groups) {
+      const ids = state[key].map(entry => entry.id);
+      if (ids.some(value => !value) || new Set(ids).size !== ids.length) {
+        throw Error('Artifact IDs must be nonempty and unique within their collection.');
+      }
+    }
+    return state;
+  } catch (error) {
+    throw new WorkspaceError(422, 'invalid_workspace', error.message);
+  }
+}
+
+function requireScope(actor, scope) {
+  if (!actor?.scopes.includes(scope)) {
+    throw new WorkspaceError(403, 'forbidden', 'This participant needs the ' + scope + ' permission.');
+  }
+}
+
+function find(entries, identifier) {
+  const entry = entries.find(entry => entry.id === identifier);
+  if (!entry) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
+  return entry;
+}
+
+function appendEvent(state, actor, text, spaceId = null) {
+  state.events.unshift({ id: randomUUID(), at: isoNow(), text, spaceId, author: actor.id });
+}
+
+function synchronizeEvents(current, next, actor) {
+  const priorEvents = new Map(current.events.map(event => [event.id, event]));
+  const additions = next.events.filter(event => !priorEvents.has(event.id));
+  next.events = [
+    ...additions.map(event => ({ ...event, author: actor.id, at: isoNow() })),
+    ...current.events
+  ];
+}
+
+function preserveLineage(current, next, actor) {
+  const priorItems = new Map(current.items.map(entry => [entry.id, entry]));
+  const nextItems = new Map(next.items.map(entry => [entry.id, entry]));
+  const priorSpaces = new Map(current.spaces.map(entry => [entry.id, entry]));
+  const nextSpaces = new Map(next.spaces.map(entry => [entry.id, entry]));
+  for (const [key, versions, checkMeta] of [
+    ['items', entry => entry.versions, (prior, replacement) => {
+      if (replacement.kind !== prior.kind) {
+        throw new WorkspaceError(422, 'history_rewrite', 'Existing record kind is immutable.');
+      }
+    }],
+    ['spaces', entry => entry.structure.revisions, (prior, replacement) => {
+      if (replacement.createdAt !== prior.createdAt) {
+        throw new WorkspaceError(422, 'history_rewrite', 'Existing space creation timestamp is immutable.');
+      }
+    }]
+  ]) {
+    const previous = key === 'items' ? priorItems : priorSpaces;
+    const updated = key === 'items' ? nextItems : nextSpaces;
+    for (const entry of previous.values()) {
+      const replacement = updated.get(entry.id);
+      const original = versions(entry);
+      if (!replacement || !same(versions(replacement).slice(0, original.length), original)) {
+        throw new WorkspaceError(422, 'history_rewrite', 'Existing artifacts and version history must be retained.');
+      }
+      checkMeta(entry, replacement);
+    }
+    for (const entry of next[key]) {
+      const prior = previous.get(entry.id);
+      if (!prior && key === 'spaces') entry.createdAt = isoNow();
+      const start = prior ? versions(prior).length : 0;
+      for (const version of versions(entry).slice(start)) {
+        version.author = actor.id;
+        version.at = isoNow();
+      }
+    }
+  }
+  const priorRelations = new Map(current.relations.map(r => [r.id, r]));
+  const nextRelations = new Map(next.relations.map(r => [r.id, r]));
+  for (const relation of priorRelations.values()) {
+    if (!same(nextRelations.get(relation.id), relation)) {
+      throw new WorkspaceError(422, 'history_rewrite', 'Existing relation history must be retained.');
+    }
+  }
+  for (const space of next.spaces) {
+    const priorSpace = priorSpaces.get(space.id);
+    const priorStructProposals = new Map((priorSpace?.structure.proposals ?? []).map(p => [p.revisionId, p]));
+    const adoptedRevisions = new Set();
+    for (const proposal of space.structure.proposals) {
+      if (!priorStructProposals.has(proposal.revisionId)) {
+        if (proposal.status !== 'open' || proposal.decidedAt !== undefined || proposal.decidedBy !== undefined) {
+          throw new WorkspaceError(422, 'history_rewrite', 'New space structure proposals must start open.');
+        }
+      } else {
+        const prior = priorStructProposals.get(proposal.revisionId);
+        const { status, decidedAt, decidedBy, ...content } = proposal;
+        const { status: oldStatus, decidedAt: oldAt, decidedBy: oldBy, ...priorContent } = prior;
+        if (!same(content, priorContent) || (oldStatus !== 'open' && !same(proposal, prior))) {
+          throw new WorkspaceError(422, 'history_rewrite', 'Existing space structure proposal history must be retained.');
+        }
+        if (status !== oldStatus) {
+          if (oldStatus !== 'open' || !['adopted', 'kept'].includes(status)) {
+            throw new WorkspaceError(422, 'history_rewrite', 'Invalid space structure proposal transition.');
+          }
+          proposal.decidedAt = isoNow();
+          proposal.decidedBy = actor.id;
+          if (status === 'adopted') adoptedRevisions.add(proposal.revisionId);
+        }
+        priorStructProposals.delete(proposal.revisionId);
+      }
+    }
+    if (priorStructProposals.size) {
+      throw new WorkspaceError(422, 'history_rewrite', 'Existing space structure proposals must be retained.');
+    }
+    if (priorSpace && space.structure.head !== priorSpace.structure.head) {
+      const headRevision = space.structure.revisions.find(r => r.id === space.structure.head);
+      if (!adoptedRevisions.has(space.structure.head) || headRevision?.parent !== priorSpace.structure.head) {
+        throw new WorkspaceError(422, 'history_rewrite',
+          'Space structure head can only advance by adopting an open proposal on the current head.');
+      }
+    }
+  }
+  const priorProposals = new Map(current.proposals.map(p => [p.id, p]));
+  const adoptedRefTransitions = new Map();
+  for (const proposal of next.proposals) {
+    if (!priorProposals.has(proposal.id)) {
+      if (proposal.status !== 'open' || proposal.decidedAt !== undefined || proposal.decidedBy !== undefined) {
+        throw new WorkspaceError(422, 'history_rewrite', 'New contributions must start open.');
+      }
+      if (proposal.source !== undefined) {
+        throw new WorkspaceError(422, 'invalid_publication', 'Verified external sources can only be created by the server import endpoint.');
+      }
+      const targetSpace = priorSpaces.get(proposal.spaceId) ?? nextSpaces.get(proposal.spaceId);
+      if (!targetSpace?.refs.some(ref => ref.itemId === proposal.itemId && ref.versionId === proposal.base)) {
+        throw new WorkspaceError(409, 'proposal_base_conflict', 'The space has adopted a different version.');
+      }
+      proposal.author = actor.id;
+      proposal.at = isoNow();
+    } else {
+      const prior = priorProposals.get(proposal.id);
+      const { status, decidedAt, decidedBy, ...content } = proposal;
+      const { status: oldStatus, decidedAt: oldAt, decidedBy: oldBy, ...priorContent } = prior;
+      if (!same(content, priorContent) || (oldStatus !== 'open' && !same(proposal, prior))) {
+        throw new WorkspaceError(422, 'history_rewrite', 'Existing contribution history must be retained.');
+      }
+      if (status !== oldStatus) {
+        if (oldStatus !== 'open' || !['adopted', 'kept'].includes(status)) {
+          throw new WorkspaceError(422, 'history_rewrite', 'Invalid contribution transition.');
+        }
+        if (status === 'adopted') {
+          const priorSpace = priorSpaces.get(proposal.spaceId);
+          const nextSpace = nextSpaces.get(proposal.spaceId);
+          const priorRef = priorSpace?.refs.find(ref => ref.itemId === proposal.itemId);
+          if (!priorRef || priorRef.versionId !== proposal.base) {
+            throw new WorkspaceError(409, 'proposal_base_conflict', 'The contribution needs a new base.');
+          }
+          const nextRef = nextSpace?.refs.find(ref => ref.itemId === proposal.itemId);
+          if (!nextRef || nextRef.versionId !== proposal.next) {
+            throw new WorkspaceError(422, 'history_rewrite',
+              'Adopting a contribution must update the space reference to the proposed version.');
+          }
+          const key = proposal.spaceId + '\0' + proposal.itemId;
+          if (adoptedRefTransitions.has(key)) {
+            throw new WorkspaceError(409, 'proposal_base_conflict',
+              'Only one contribution per record and space can be adopted at a time.');
+          }
+          adoptedRefTransitions.set(key, { base: proposal.base, next: proposal.next });
+        }
+        proposal.decidedAt = isoNow();
+        proposal.decidedBy = actor.id;
+      }
+      priorProposals.delete(proposal.id);
+    }
+  }
+  if (priorProposals.size) {
+    throw new WorkspaceError(422, 'history_rewrite', 'Existing contributions must be retained.');
+  }
+  for (const space of next.spaces) {
+    const priorSpace = priorSpaces.get(space.id);
+    if (!priorSpace) continue;
+    const priorRefs = new Map(priorSpace.refs.map(ref => [ref.itemId, ref.versionId]));
+    const nextRefs = new Map(space.refs.map(ref => [ref.itemId, ref.versionId]));
+    for (const [itemId, priorVersionId] of priorRefs) {
+      if (!nextRefs.has(itemId)) {
+        throw new WorkspaceError(422, 'history_rewrite',
+          'Removing a space reference requires the explicit unreference operation.');
+      }
+      const nextVersionId = nextRefs.get(itemId);
+      if (nextVersionId !== priorVersionId) {
+        const transition = adoptedRefTransitions.get(space.id + '\0' + itemId);
+        if (!transition || transition.base !== priorVersionId || transition.next !== nextVersionId) {
+          throw new WorkspaceError(422, 'history_rewrite',
+            'Adopted record version can only change by adopting an open contribution on the current base.');
+        }
+      }
+    }
+    for (const [itemId, nextVersionId] of nextRefs) {
+      if (!priorRefs.has(itemId)) {
+        if (priorItems.has(itemId)) {
+          throw new WorkspaceError(422, 'history_rewrite',
+            'Linking an existing record into an existing space requires the explicit reference operation.');
+        }
+        const createdItem = nextItems.get(itemId);
+        if (nextVersionId !== createdItem?.versions[0]?.id) {
+          throw new WorkspaceError(422, 'history_rewrite',
+            'New record references must point to the initial version.');
+        }
+      }
+    }
+  }
+}
+
+function migrationPlan(state, value) {
+  const source = normalized(value);
+  const empty = groups.every(key => !state[key].length);
+  const next = empty ? { ...source } : { ...state };
+  const additions = {};
+  const conflicts = [];
+  for (const key of groups) {
+    const existing = new Map(state[key].map(entry => [entry.id, entry]));
+    const added = source[key].filter(entry => {
+      const previous = existing.get(entry.id);
+      if (!previous) return true;
+      if (!same(previous, entry)) conflicts.push({ collection: key, id: entry.id });
+      return false;
+    });
+    additions[key] = added.length;
+    next[key] = [...state[key], ...added];
+  }
+  // Validate the merged graph, not just both inputs.
+  if (!conflicts.length) normalized(next);
+  return { next, additions, conflicts, changed: empty && !same(state, next) || Object.values(additions).some(Boolean) };
+}
+
+function addProposal(state, actor, input, source) {
+  const item = find(state.items, input.itemId);
+  const space = find(state.spaces, input.spaceId);
+  if (!space.refs.some(ref => ref.itemId === item.id && ref.versionId === input.base)) {
+    throw new WorkspaceError(409, 'proposal_base_conflict', 'The space has adopted a different version.');
+  }
+  const versionId = randomUUID();
+  const proposalId = randomUUID();
+  const at = isoNow();
+  item.versions.push({
+    id: versionId, parent: input.base, title: input.title, body: input.body, payload: input.payload,
+    ...(input.journey && { journey: input.journey }), note: input.reason, author: actor.id, at
+  });
+  state.proposals.push({
+    id: proposalId, base: input.base, next: versionId, itemId: item.id, spaceId: space.id,
+    reason: input.reason, ...(input.citations && { citations: input.citations }), status: 'open', author: actor.id, at, ...(source && { source })
+  });
+  appendEvent(state, actor, '提交对「' + input.title + '」的贡献', space.id);
+  return { id: proposalId, versionId, status: 'open' };
+}
+
+export function createWorkspace(store, { publications } = {}) {
+  async function write(actor, scope, base, name, change) {
+    requireScope(actor, scope);
+    parse(revision, base);
+    const current = await store.read();
+    if (current.revision !== base) throw await store.conflict();
+    const { state, result, skip } = await change(current.state);
+    if (skip) return { revision: base, ...result };
+    const committed = await store.commit(base, normalized(state), { name, actor: actor.id, at: isoNow() });
+    return { ...committed, ...result };
+  }
+
+  return {
+    async snapshot(actor) {
+      requireScope(actor, 'read');
+      return store.read();
+    },
+    async head(actor) {
+      requireScope(actor, 'read');
+      return { revision: await store.currentRevision() };
+    },
+    async checkpoint(actor, key) {
+      requireScope(actor, 'backup');
+      const snapshot = await store.readRevision(parse(revision, key));
+      return { revision: snapshot.revision, state: snapshot.state };
+    },
+    async record(actor, key) {
+      requireScope(actor, 'read');
+      const { revision, state } = await store.read();
+      return { revision, record: find(state.items, parse(id, key)) };
+    },
+    async comparison(actor, key) {
+      requireScope(actor, 'read');
+      const { revision, state } = await store.read();
+      const proposal = find(state.proposals, parse(id, key));
+      const item = find(state.items, proposal.itemId);
+      const space = find(state.spaces, proposal.spaceId);
+      return {
+        revision, proposal, base: find(item.versions, proposal.base), candidate: find(item.versions, proposal.next),
+        adoptedVersion: space.refs.find(ref => ref.itemId === item.id)?.versionId ?? null
+      };
+    },
+    async search(actor, query = '') {
+      requireScope(actor, 'read');
+      const terms = parse(z.string().max(400), query).toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+      const { state, revision } = await store.read();
+      const records = state.items.flatMap(item => {
+        const version = [...item.versions].reverse().find(version => {
+          const text = [item.id, item.kind, version.title, version.body, version.journey && JSON.stringify(version.journey)].join('\n').toLocaleLowerCase();
+          return terms.every(term => text.includes(term));
+        });
+        return version ? [{ id: item.id, kind: item.kind, versionId: version.id, title: version.title }] : [];
+      });
+      return { revision, total: records.length, records: records.slice(0, 50) };
+    },
+    async browserSave(actor, base, nextState) {
+      return write(actor, 'edit-workspace', base, 'workspace.edit', current => {
+        const next = normalized(nextState);
+        preserveLineage(current, next, actor);
+        synchronizeEvents(current, next, actor);
+        return { state: next, skip: same(current, next), result: { state: next } };
+      });
+    },
+    async createRecord(actor, base, data) {
+      return write(actor, 'write', base, 'record.create', state => {
+        const { kind, title, body, spaceId, payload, replyTo } = parse(recordInput, data);
+        const space = spaceId ? find(state.spaces, spaceId) : null;
+        const recordId = randomUUID();
+        const versionId = randomUUID();
+        state.items.push({
+          id: recordId, kind, versions: [{ id: versionId, parent: null, title, body, payload, ...(replyTo && { replyTo }), author: actor.id, at: isoNow() }]
+        });
+        if (space) space.refs.push({ itemId: recordId, versionId });
+        appendEvent(state, actor, '创建记录「' + title + '」', spaceId ?? null);
+        return { state, result: { id: recordId, versionId } };
+      });
+    },
+    async reviseRecord(actor, base, data) {
+      return write(actor, 'write', base, 'record.revise', state => {
+        const { itemId, parent, title, body, note, payload } = parse(revisionInput, data);
+        const item = find(state.items, itemId);
+        find(item.versions, parent);
+        const versionId = randomUUID();
+        item.versions.push({
+          id: versionId, parent, title, body, ...(payload !== undefined ? { payload } : {}),
+          note: note ?? '', author: actor.id, at: isoNow()
+        });
+        appendEvent(state, actor, '创建分支版本「' + title + '」', null);
+        return { state, result: { itemId, versionId } };
+      });
+    },
+    async createSpace(actor, base, data) {
+      return write(actor, 'write', base, 'space.create', state => {
+        const { name, description } = parse(spaceInput, data);
+        const space = { id: randomUUID(), name, description, refs: [], view: 'cards', createdAt: isoNow() };
+        space.structure = initialStructure(space);
+        space.structure.revisions[0].author = actor.id;
+        state.spaces.push(space);
+        appendEvent(state, actor, '形成空间「' + name + '」', space.id);
+        return { state, result: { id: space.id } };
+      });
+    },
+    async reference(actor, base, data) {
+      return write(actor, 'write', base, 'space.reference', state => {
+        const input = parse(referenceInput, data);
+        const space = find(state.spaces, input.spaceId);
+        const version = find(find(state.items, input.itemId).versions, input.versionId);
+        const existing = space.refs.find(ref => ref.itemId === input.itemId);
+        if (existing) {
+          if (existing.versionId === input.versionId) return { state, skip: true, result: input };
+          throw new WorkspaceError(409, 'reference_conflict', 'The space already references a different version.');
+        }
+        space.refs.push({ itemId: input.itemId, versionId: input.versionId });
+        appendEvent(state, actor, '引用「' + version.title + '」', space.id);
+        return { state, result: input };
+      });
+    },
+    async unreference(actor, base, data) {
+      return write(actor, 'write', base, 'space.unreference', state => {
+        const input = parse(unreferenceInput, data);
+        const space = find(state.spaces, input.spaceId);
+        const item = find(state.items, input.itemId);
+        const existing = space.refs.find(ref => ref.itemId === input.itemId);
+        if (!existing) throw new WorkspaceError(404, 'not_found', 'The space does not reference that record.');
+        const head = space.structure.revisions.find(r => r.id === space.structure.head);
+        if (head?.parts.some(p => p.members.includes(input.itemId))) {
+          throw new WorkspaceError(409, 'reference_in_structure',
+            'Remove the record from the space structure before unlinking it.');
+        }
+        space.refs = space.refs.filter(ref => ref.itemId !== input.itemId);
+        const version = item.versions.find(v => v.id === existing.versionId) ?? item.versions[0];
+        appendEvent(state, actor, '移出「' + version.title + '」的空间引用，保留原件', space.id);
+        return { state, result: input };
+      });
+    },
+    async createRelation(actor, base, data) {
+      return write(actor, 'write', base, 'relation.create', state => {
+        const { from, to, type } = parse(relationInput, data);
+        find(state.items, from);
+        find(state.items, to);
+        if (from === to) throw new WorkspaceError(422, 'invalid_relation', 'A relation must connect two distinct records.');
+        const existing = state.relations.find(r => r.from === from && r.to === to && r.type === type);
+        if (existing) return { state, skip: true, result: { id: existing.id, from, to, type } };
+        const relationId = randomUUID();
+        state.relations.push({ id: relationId, from, to, type });
+        appendEvent(state, actor, '建立关系「' + from + '」—' + type + '→「' + to + '」', null);
+        return { state, result: { id: relationId, from, to, type } };
+      });
+    },
+    async runCalculation(actor, base, data) {
+      return write(actor, 'write', base, 'table.calculate', state => {
+        const { itemId, versionId, operation, columns, spaceId } = parse(calculationInput, data);
+        const item = find(state.items, itemId);
+        const version = find(item.versions, versionId);
+        if (version.payload?.type !== 'table') {
+          throw new WorkspaceError(422, 'invalid_calculation', 'Calculation input version must be a native table.');
+        }
+        const space = spaceId ? find(state.spaces, spaceId) : null;
+        let payload;
+        try {
+          payload = computeTable(version.payload, operation, columns);
+        } catch (error) {
+          throw new WorkspaceError(422, 'invalid_calculation', error.message);
+        }
+        const at = isoNow();
+        payload.run = { operation, columns, engine: 'concresco-table-v1', input: { itemId, versionId }, at };
+        const recordId = randomUUID();
+        const resultVersionId = randomUUID();
+        const relationId = randomUUID();
+        const resultTitle = (operation === 'summary' ? '描述统计' : '乘数计算') + ' · ' + version.title;
+        const resultBody = operation === 'summary'
+          ? '对固定数据表版本计算样本数、合计、均值与极值。结果是计算产物。'
+          : '教学公式 ΔY = ΔG / (1 − c)。计算产物，不是现实观测或政策预测。';
+        state.items.push({
+          id: recordId, kind: 'dataset',
+          versions: [{ id: resultVersionId, parent: null, title: resultTitle, body: resultBody, payload, author: actor.id, at }]
+        });
+        if (space) space.refs.push({ itemId: recordId, versionId: resultVersionId });
+        state.relations.push({ id: relationId, from: recordId, to: itemId, type: '计算依赖（确切版本见结果）' });
+        appendEvent(state, actor, '计算「' + resultTitle + '」', spaceId ?? null);
+        return { state, result: { id: recordId, versionId: resultVersionId, relationId, payload } };
+      });
+    },
+    async propose(actor, base, data) {
+      return write(actor, 'propose', base, 'contribution.propose', state => ({
+        state, result: addProposal(state, actor, parse(proposalInput, data))
+      }));
+    },
+    async publicArtifact(actor, proposalId) {
+      requireScope(actor, 'publish');
+      const { state } = await store.read();
+      const proposal = find(state.proposals, parse(id, proposalId));
+      const candidate = find(find(state.items, proposal.itemId).versions, proposal.next);
+      if (candidate.payload || candidate.journey) throw new WorkspaceError(422, 'unsupported_publication', 'The publication bridge currently accepts text proposals.');
+      try {
+        return validatePublication({
+          format: 'concresco-contribution-v1', itemId: proposal.itemId, spaceId: proposal.spaceId, base: proposal.base,
+          title: candidate.title, body: candidate.body, reason: proposal.reason
+        });
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+    },
+    async reviewPublication(actor, pullRequest) {
+      requireScope(actor, 'read');
+      const number = parse(z.string().regex(/^[1-9][0-9]{0,8}$/), pullRequest);
+      if (!publications?.read) {
+        throw new WorkspaceError(503, 'publication_unavailable', 'GitHub publication review is not configured.');
+      }
+      try {
+        return await publications.read(number);
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+    },
+    async publishContribution(actor, data) {
+      requireScope(actor, 'publish');
+      const { text, digest } = parse(
+        z.object({ text: z.string().min(1).max(400_000), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict(), data);
+      if (!publications?.publish) {
+        throw new WorkspaceError(503, 'publication_unavailable', 'GitHub publication publishing is not configured.');
+      }
+      let artifact;
+      try {
+        artifact = approvedPublication(text, digest);
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+      const { state } = await store.read();
+      const matchesWorkspace = state.proposals.some(proposal => {
+        if (proposal.itemId !== artifact.itemId || proposal.spaceId !== artifact.spaceId ||
+            proposal.base !== artifact.base || proposal.reason !== artifact.reason) return false;
+        const item = state.items.find(entry => entry.id === proposal.itemId);
+        const candidate = item?.versions.find(version => version.id === proposal.next);
+        if (!candidate || candidate.payload || candidate.journey) return false;
+        return candidate.title === artifact.title && candidate.body === artifact.body;
+      });
+      if (!matchesWorkspace) {
+        throw new WorkspaceError(422, 'invalid_publication', 'Only an existing text contribution in this workspace can be published.');
+      }
+      try {
+        const published = await publications.publish(text, digest);
+        return { ...published, authorizedBy: actor.id };
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(502, 'publication_failed', error.message);
+      }
+    },
+    async importPublication(actor, base, data) {
+      requireScope(actor, 'propose');
+      parse(revision, base);
+      const { pullRequest, expectedDigest } = parse(
+        z.object({
+          pullRequest: z.string().regex(/^[1-9][0-9]{0,8}$/),
+          expectedDigest: z.string().regex(/^[a-f0-9]{64}$/).optional()
+        }).strict(), data);
+      if (!publications?.read) {
+        throw new WorkspaceError(503, 'publication_unavailable', 'GitHub publication import is not configured.');
+      }
+      let verified;
+      try {
+        verified = await publications.read(pullRequest);
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+      let artifact;
+      try {
+        artifact = validatePublication(verified?.artifact);
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_publication', error.message);
+      }
+      const digest = publicationHash(encodePublication(artifact));
+      if (digest !== verified.digest || (expectedDigest && expectedDigest !== digest)) {
+        throw new WorkspaceError(422, 'invalid_publication', 'Public artifact digest mismatch.');
+      }
+      if (typeof verified.repository !== 'string' || !verified.repository ||
+          typeof verified.headSha !== 'string' || !/^[a-f0-9]{40}$/.test(verified.headSha) ||
+          verified.url !== 'https://github.com/' + verified.repository + '/pull/' + pullRequest) {
+        throw new WorkspaceError(422, 'invalid_publication', 'GitHub pull request provenance could not be verified.');
+      }
+      return write(actor, 'propose', base, 'contribution.import', state => {
+        const existing = state.proposals.find(proposal =>
+          proposal.source?.verified === true && proposal.source?.digest === digest);
+        if (existing) return { state, skip: true, result: { id: existing.id, status: existing.status } };
+        return {
+          state,
+          result: addProposal(state, actor, artifact, {
+            type: 'github-pull-request',
+            verified: true,
+            repository: verified.repository,
+            pullRequest: Number(pullRequest),
+            url: verified.url,
+            digest,
+            headSha: verified.headSha,
+            verifiedAt: isoNow()
+          })
+        };
+      });
+    },
+    async decide(actor, base, data) {
+      return write(actor, 'write', base, 'contribution.decide', state => {
+        const { proposalId, status } = parse(decisionInput, data);
+        const p = find(state.proposals, proposalId);
+        if (p.status !== 'open') throw new WorkspaceError(409, 'proposal_closed', 'The contribution has already been decided.');
+        const space = find(state.spaces, p.spaceId);
+        const ref = space.refs.find(ref => ref.itemId === p.itemId);
+        if (status === 'adopted') {
+          if (ref?.versionId !== p.base) throw new WorkspaceError(409, 'proposal_base_conflict', 'The contribution needs a new base.');
+          ref.versionId = p.next;
+        }
+        Object.assign(p, { status, decidedBy: actor.id, decidedAt: isoNow() });
+        appendEvent(state, actor, (status === 'adopted' ? '采用' : '保留') + '贡献 ' + proposalId, space.id);
+        return { state, result: { id: proposalId, status } };
+      });
+    },
+    async migration(actor, data) {
+      requireScope(actor, 'backup');
+      const { revision, state } = await store.read();
+      const { additions, conflicts } = migrationPlan(state, data);
+      return { revision, additions, conflicts };
+    },
+    async import(actor, base, data) {
+      return write(actor, 'backup', base, 'workspace.import', state => {
+        const { next, additions, conflicts, changed } = migrationPlan(state, data);
+        if (conflicts.length) throw new WorkspaceError(409, 'import_conflict', 'Resolve the listed IDs before importing.', conflicts);
+        return { state: next, skip: !changed, result: { additions } };
+      });
+    }
+  };
+}

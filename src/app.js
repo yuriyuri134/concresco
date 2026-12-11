@@ -1,7 +1,7 @@
 
 'use strict';
 const KEY='concresco.prototype.v03',OLD_KEYS=['concresco.prototype.v02','concresco.prototype.v01'];
-const kinds={object:['事物','◉'],question:['问题','?'],observation:['观察','◎'],research:['研究','⌕'],design:['设计／方案','◇'],artifact:['材料／作品','▤'],activity:['活动','↗'],tool:['工具／模型','⌘'],dataset:['数据表','▦']};
+const {kinds,stateLabels,seed,validate,initialStructure,checkParts,structStatus}=globalThis.ConcrescoDomain;
 const uid=()=>globalThis.crypto?.randomUUID?.()||('id-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
 const now=()=>new Date().toISOString();
 const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -10,83 +10,7 @@ const short=(s,n=30)=>String(s).length>n?String(s).slice(0,n-1)+'…':String(s);
 const fmt=t=>{try{return new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(t))}catch{return '—'}};
 const klabel=k=>kinds[k]?.[0]||'记录';
 const kindHTML=k=>`<span class="kind ${h(k)}">${h(kinds[k]?.[1]||'·')} ${h(klabel(k))}</span>`;
-const stateLabels={open:'待讨论',adopted:'已采用',kept:'保留分支',withdrawn:'已撤回'};
 
-function seed(){
- const s={format:'concresco-local-v3',items:[],spaces:[],relations:[],proposals:[],events:[],sim:{mpc:.65,spend:10},author:'本地参与者'};
- const t='2026-12-11T12:00:00.000Z';
- const add=(id,kind,title,body)=>{s.items.push({id,kind,versions:[{id:id+'-v1',parent:null,title,body,author:'初始化示例',at:t}]});return {itemId:id,versionId:id+'-v1'}};
- const a=add('product','object','Concresco','一个开放的、可扩展的、多主体共同认识、创造与发展事物的软件环境。\n\n对象不受领域限制；起点可以是事物、问题、观察、活动、材料或关系。\n\n本记录是项目愿景的暂定表述，而非已实现的功能说明。');
- const b=add('architecture','design','整体架构 · 当前候选','五个核心领域：\n01 事物与空间\n02 表示与认识\n03 研究与探索\n04 方案与创造\n05 行动与反馈\n\n四个贯穿领域：\n06 贡献与演化\n07 主体与治理\n08 能力与扩展\n09 呈现与交互\n\n先发展各部分，再从实际需要中发现共同能力；部分可以新增、分化或重组。此划分尚未冻结。');
- const structureIdea=add('structure-idea','design','空间组织与内容版本分离','v0.2 的设计实验：空间内部可以形成具名部分，部分之间允许展开与共享，同一记录可以参与多个部分。\n\n结构变化与记录内容版本分别发展。提交结构草案不会改变当前采用版本；采用只修改此空间的组织结构。\n\n当前限制：部分为局部组织构造，展开关系暂用无环图；对象本身、跨空间组织和领域原生数据的表示仍待发展。');
- const c=add('open-question','question','共同能力如何从各部分中形成？','不先确定全部基础内核。让各部分的实际设计、连接与使用揭示共同需要，再判断哪些能力值得成为共同基础。\n\n待研究：哪些能力需要共享，哪些应保留领域原生形式？');
- const d=add('lesson','observation','任务完成不等于事物发展','Cognos 的既往建设讨论暴露了一个问题：主体完成各自任务，不代表共同对象的设计、实现或认识已经真正发展。\n\nConcresco 应让对象的当前状态、候选设计、贡献及实际改变直接可见。');
- const e=add('gemini','design','Gemini 构想 · 摘要','方案提出连续对象织网、多视角采纳、可运行活组件、私域与公共协议四根支柱。\n\n本条仅为会话中所提供 Gemini 方案的摘要。全局统一节点模型、对象等同于图谱切片等判断仍待研究，并非已采纳的内核设计。');
- const f=add('economy','object','经济研究示例','围绕居民消费、财政与产出之间的关系展开研究。\n\n此空间是产品演示，不代表任何现实国家的经济状态，所有模拟参数均为假设。');
- const g=add('econ-question','question','财政支出如何影响总产出？','比较不同边际消费倾向下的简单乘数模型。\n\n讨论假设：价格固定、存在闲置产能、无税收、无进口、无利率反应。现实经济可能完全不符合这些假设。');
- const ds=add('econ-data','dataset','假设财政支出情景','演示数据（非真实统计）。金额以任意单位表示，消费倾向为假设参数。');
- s.items.find(i=>i.id==='econ-data').versions[0].payload={type:'table',columns:[{name:'情景',type:'text'},{name:'支出变化',type:'number'},{name:'消费倾向',type:'number'}],rows:[['A',10,0.5],['B',10,0.65],['C',10,0.8]]};
- const j=add('econ-model','tool','简单支出乘数 · 演示模型','教学公式 ΔY = ΔG / (1 − c)。\nΔG 为额外政府支出，c 为边际消费倾向。\n\n这里只用于演示可交互研究工具如何参与空间，不用于现实经济预测。切换到「模拟视图」可修改参数并保存结果。');
- const q=add('transfer','question','一个对象能否同时属于多个整体？','例如，同一个产业可以同时进入一国经济研究、全球供应链研究和某项技术研究。应该引用同一记录，还是分别形成独立认识？\n\n这条记录最初不属于任何空间。可将其引用至空间，或直接从它创建一个新空间。');
- s.spaces=[{id:'concresco',name:'Concresco 自身',description:'共同发展这个软件的认识、设计与真实建设。当前为产品雏形演示空间。',refs:[a,b,c,d,e,structureIdea],view:'cards',createdAt:t},{id:'economics',name:'经济研究示例',description:'一个与软件开发不同的对象。以虚构的参数和简化模型展示研究、工具与贡献如何关联。',refs:[f,g,j,ds],view:'cards',createdAt:t}];
- s.relations=[{id:'r1',from:'architecture',to:'product',type:'设计对应'},{id:'r2',from:'open-question',to:'architecture',type:'待研究'},{id:'r3',from:'lesson',to:'product',type:'动机'},{id:'r7',from:'structure-idea',to:'architecture',type:'设计发展'},{id:'r4',from:'gemini',to:'architecture',type:'候选参考'},{id:'r5',from:'econ-question',to:'economy',type:'研究对象'},{id:'r6',from:'econ-model',to:'econ-question',type:'用于研究'}];
- s.items.find(x=>x.id==='architecture').versions.push({id:'architecture-v2',parent:'architecture-v1',title:'整体架构 · 候选变体',body:'保留五个核心领域与四个贯穿领域。\n\n新增设计说明：每个领域先以可使用的具体体验开展建设，跨领域需求在实际连接中显现，而非提前统一。\n\n此变体仅用于演示提议、比较和采用。',author:'初始化示例',at:t});
- s.proposals=[{id:'p-example',spaceId:'concresco',itemId:'architecture',base:'architecture-v1',next:'architecture-v2',reason:'示例提议：把抽象的架构原则转成更具体的产品建设约束。你可以比较、采用或保留分支。',status:'open',author:'初始化示例',at:t}];
- s.events=[{id:'ev0',spaceId:null,at:t,text:'初始化两处示例空间、一个独立起点与一项演示贡献。',author:'系统示例'}];
- for(const sp of s.spaces)sp.structure=initialStructure(sp,true);
- return s;
-}
-function validate(x){
- if(!x||!['concresco-local-v1','concresco-local-v2','concresco-local-v3'].includes(x.format)||!Array.isArray(x.items)||!Array.isArray(x.spaces)||!Array.isArray(x.proposals)||!Array.isArray(x.relations)||!Array.isArray(x.events))throw Error('不是受支持的 Concresco v0.1–v0.3 数据文件。');
- if(x.items.length>2000||x.spaces.length>500||x.events.length>30000||x.proposals.length>5000||x.relations.length>10000)throw Error('文件超出原型的数据规模限制。');
- const strings=(...args)=>args.every(v=>typeof v==='string');
- const ids=new Set();for(const item of x.items){if(!strings(item.id,item.kind)||!Object.hasOwn(kinds,item.kind)||ids.has(item.id)||!Array.isArray(item.versions)||!item.versions.length||item.versions.length>500)throw Error('记录结构不完整。');ids.add(item.id);const vi=new Set();for(const v of item.versions){if(!strings(v.id,v.title,v.body,v.author,v.at)||vi.has(v.id)||(v.parent!==null&&!vi.has(v.parent)))throw Error('版本结构不完整。');if(v.payload!==undefined)validatePayload(v.payload);if(item.kind==='dataset'&&v.payload?.type!=='table')throw Error('数据表缺少原生表示。');vi.add(v.id)}}
- const it=id=>x.items.find(i=>i.id===id);const ver=(id,v)=>it(id)?.versions.some(a=>a.id===v);for(const i of x.items)for(const v of i.versions){const run=v.payload?.run;if(run&&!ver(run.input.itemId,run.input.versionId))throw Error('计算结果引用不存在的输入版本。');if(run&&it(run.input.itemId).versions.find(z=>z.id===run.input.versionId).payload?.type!=='table')throw Error('计算输入不是数据表。');}const si=new Set();for(const s of x.spaces){if(!strings(s.id,s.name,s.description,s.createdAt)||si.has(s.id)||!Array.isArray(s.refs)||!['cards','list','network','simulation'].includes(s.view))throw Error('空间结构不完整。');si.add(s.id);const used=new Set();for(const r of s.refs){if(!ver(r.itemId,r.versionId)||used.has(r.itemId))throw Error('空间引用无效。');used.add(r.itemId)}}
- for(const r of x.relations){if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
- for(const p of x.proposals){if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
- for(const e of x.events){if(!strings(e.id,e.at,e.text,e.author)||(e.spaceId!==null&&!si.has(e.spaceId)))throw Error('历史记录无效。')}
- for(const sp of x.spaces){if(x.format==='concresco-local-v1')sp.structure=initialStructure(sp,false);validateStructure(sp,ids)}x.format='concresco-local-v3';
- if(!strings(x.author))x.author='本地参与者';if(!x.sim||!Number.isFinite(x.sim.mpc)||!Number.isFinite(x.sim.spend))x.sim={mpc:.65,spend:10};x.sim.mpc=Math.max(0,Math.min(.95,x.sim.mpc));x.sim.spend=Math.max(0,Math.min(100,x.sim.spend));return x;
-}
-// Space organisation is a separate versioned representation, not an assertion about reality.
-const structStatus={open:'待讨论',adopted:'曾采用',kept:'保留分支'};
-function initialStructure(s,preset=false){
- const p=(id,name,note,members=[],children=[])=>({id,name,note,members,children});
- let parts=[];
- if(preset&&s.id==='concresco')parts=[p('product-design','产品与架构','当前产品定义与架构候选。',['product','architecture','structure-idea'],['candidate-designs']),p('candidate-designs','候选构想','不同主体的设计方向；不代表已经采用。',['gemini']),p('questions','问题与研究','从实际建设中继续形成问题。',['open-question','lesson','architecture'])];
- if(preset&&s.id==='economics')parts=[p('econ-scope','研究对象','示例所面对的事物与范围。',['economy'],['econ-exploration']),p('econ-exploration','问题与模型','模型参与研究，但并非现实本身。',['econ-question','econ-model','econ-data'])];
- const id=s.id+'-structure-v1';
- return {head:id,revisions:[{id,parent:null,parts,reason:preset?'初始化组织示例':'初始空结构',author:preset?'初始化示例':'系统迁移／初始化',at:s.createdAt}],proposals:[]};
-}
-function checkParts(parts,validItems){
- if(!Array.isArray(parts)||parts.length>100)throw Error('空间结构最多支持 100 个部分。');
- const map=new Map();
- for(const p of parts){
-  if(!p||typeof p.id!=='string'||!p.id||map.has(p.id)||typeof p.name!=='string'||!p.name.trim()||p.name.length>120||typeof p.note!=='string'||p.note.length>5000||!Array.isArray(p.members)||!Array.isArray(p.children)||p.members.length>2000||p.children.length>100)throw Error('部分结构无效，名称不能为空。');
-  if(new Set(p.members).size!==p.members.length||new Set(p.children).size!==p.children.length||p.members.some(id=>!validItems.has(id))||p.children.some(id=>typeof id!=='string'))throw Error('部分内存在无效或重复的引用。');
-  map.set(p.id,p);
- }
- for(const p of parts)if(p.children.some(id=>id===p.id||!map.has(id)))throw Error('部分展开关系无效。');
- const done=new Set(),visiting=new Set();
- function walk(id){if(visiting.has(id))throw Error('部分展开关系不能形成循环。共享部分可以有多个上层部分；其他循环关系可用记录关系表达。');if(done.has(id))return;visiting.add(id);for(const child of map.get(id).children)walk(child);visiting.delete(id);done.add(id);}
- for(const id of map.keys())walk(id);
- return parts;
-}
-function validateStructure(s,allIds){
- const t=s.structure;
- if(!t||typeof t.head!=='string'||!Array.isArray(t.revisions)||!t.revisions.length||t.revisions.length>500||!Array.isArray(t.proposals)||t.proposals.length>499)throw Error('空间结构版本不完整。');
- const versions=new Map();
- for(const r of t.revisions){
-  if(!r||typeof r.id!=='string'||!r.id||versions.has(r.id)||typeof r.reason!=='string'||typeof r.author!=='string'||typeof r.at!=='string'||(versions.size===0?r.parent!==null:typeof r.parent!=='string'||!versions.has(r.parent)))throw Error('空间结构的版本谱系无效。');
-  if(r.derivedFrom!==undefined&&(typeof r.derivedFrom!=='string'||!versions.has(r.derivedFrom)))throw Error('结构来源版本无效。');
-  checkParts(r.parts,allIds);versions.set(r.id,r);
- }
- const head=versions.get(t.head);if(!head)throw Error('空间结构采用指针无效。');
- checkParts(head.parts,new Set(s.refs.map(r=>r.itemId)));
- const used=new Set();
- for(const p of t.proposals){if(!p||!versions.get(p.revisionId)?.parent||used.has(p.revisionId)||!Object.hasOwn(structStatus,p.status)|| (p.status!=='open'&&(typeof p.decidedAt!=='string'||typeof p.decidedBy!=='string')))throw Error('结构贡献状态无效。');used.add(p.revisionId)}
- if(used.size!==t.revisions.length-1||head.parent&&t.proposals.find(p=>p.revisionId===head.id)?.status!=='adopted')throw Error('结构贡献与采用版本不一致。');
-}
 function structureHead(s){return s?.structure?.revisions.find(r=>r.id===s.structure.head)}
 function structureRevision(s,id){return s?.structure?.revisions.find(r=>r.id===id)}
 function structureVersion(s,id){return s.structure.revisions.findIndex(r=>r.id===id)+1}
@@ -98,9 +22,9 @@ function renderParts(s,parts,interactive=true){
  if(!parts.length)return '<div class="empty">尚未形成内部结构。可以先保留记录的独立性，在有需要时再建立部分。</div>';
  return `<div class="parts-grid">${parts.map(p=>`<section class="part-card" ${interactive?`id="part-${h(p.id)}"`:""}><div class="part-top"><span class="part-symbol">◈</span><div style="min-width:0;flex:1"><h3>${h(p.name)}</h3><div class="subtitle">${parents(p.id).length?'展开自 '+h(parents(p.id).map(a=>a.name).join('、')):'独立上层部分'}</div></div><span class="tag">${p.members.length} 条记录</span></div>${p.note?`<p class="part-note">${h(p.note)}</p>`:''}<div class="part-members">${p.members.map(id=>interactive?showRecord(s,id):`<span class="tag">${h(recordName(s,id))}</span>`).join('')||'<span class="subtitle">暂未纳入记录</span>'}</div>${p.children.length?`<div class="part-children"><span class="subtitle">内部展开</span>${p.children.map(id=>interactive?`<button type="button" class="small part-child" data-act="struct-focus" data-id="${h(id)}">↳ ${h(parts.find(a=>a.id===id)?.name||id)}</button>`:`<span class="tag">↳ ${h(parts.find(a=>a.id===id)?.name||id)}</span>`).join('')}</div>`:''}</section>`).join('')}</div>`;
 }
-function structureContributions(s=null){
+function structureContributions(s=null,onlyOpen=false){
  const ss=s?[s]:state.spaces;let rows=[];
- for(const sp of ss)for(const p of sp.structure.proposals.slice().reverse()){const r=structureRevision(sp,p.revisionId),isHead=sp.structure.head===r.id;rows.push(`<div class="proposal-row"><div style="min-width:0"><div class="actions"><span class="tag ${p.status==='adopted'?'adopted':p.status==='open'?'open':'kept'}">${isHead?'当前采用':structStatus[p.status]}</span><span class="tag">结构变更</span></div><div class="card-title">${h(sp.name)} · 结构 v${structureVersion(sp,r.id)}</div><p>${h(short(r.reason||'未填写说明',130))}</p><div class="meta">${h(r.author)} · ${fmt(r.at)}</div></div><button class="small" data-act="struct-compare" data-id="${h(sp.id)}" data-ver="${h(r.id)}">比较结构</button></div>`)}
+ for(const sp of ss)for(const p of sp.structure.proposals.slice().reverse()){if(onlyOpen&&p.status!=='open')continue;const r=structureRevision(sp,p.revisionId),isHead=sp.structure.head===r.id;rows.push(`<div class="proposal-row"><div style="min-width:0"><div class="actions"><span class="tag ${p.status==='adopted'?'adopted':p.status==='open'?'open':'kept'}">${isHead?'当前采用':structStatus[p.status]}</span><span class="tag">结构变更</span></div><div class="card-title">${h(sp.name)} · 结构 v${structureVersion(sp,r.id)}</div><p>${h(short(r.reason||'未填写说明',130))}</p><div class="meta">${h(r.author)} · ${fmt(r.at)}</div></div><button class="small" data-act="struct-compare" data-id="${h(sp.id)}" data-ver="${h(r.id)}">比较结构</button></div>`)}
  return rows.join('');
 }
 function structureView(s){
@@ -163,10 +87,106 @@ function decideStructure(sid,rid,value){
  p.status=value;p.decidedBy=state.author;p.decidedAt=now();event(`${value==='adopted'?'采用':'保留分支'}结构 v${structureVersion(s,rid)}；原记录与其他空间不变`,s.id);closeModal();persistRender(value==='adopted'?'新结构已采用，记录内容与其他空间不变。':'结构分支已保留。');
 }
 
-let state;let storageOK=true;try{const raw=localStorage.getItem(KEY)||OLD_KEYS.map(k=>localStorage.getItem(k)).find(Boolean);state=raw?validate(JSON.parse(raw)):seed()}catch(e){state=seed();storageOK=false}
-let current=state.spaces[0]?.id||'all',tab=state.spaces.length?'structure':'overview',selected=null,selectedVersion=null,filter='',detailOpen=false;
+const workspace=globalThis.ConcrescoBrowser;
+function legacyWorkspace(){
+ try{
+  const raw=localStorage.getItem(KEY)||OLD_KEYS.map(k=>localStorage.getItem(k)).find(Boolean);
+  return raw?validate(JSON.parse(raw)):null;
+ }catch{return null}
+}
+let state=workspace.enabled?{items:[],spaces:[],relations:[],proposals:[],events:[],sim:{mpc:.65,spend:10},author:'本地参与者'}:legacyWorkspace()||seed();
+let storageOK=true;
+let newerRevision=false;
+let current='all',tab='home',selected=null,selectedVersion=null,filter='',detailOpen=false;
 const $=id=>document.getElementById(id);
-function save(){try{localStorage.setItem(KEY,JSON.stringify(state));storageOK=true}catch{storageOK=false}if($('localStatus'))$('localStatus').innerHTML=storageOK?'<span class="dot"></span>本地工作环境':'<span class="dot" style="background:#c29a57"></span>未持久保存 · 请导出';}
+function workspaceStatus(){
+ const status=$('localStatus');
+ if(!workspace.enabled){
+  status.textContent=storageOK?'单文件模式 · 浏览器存储':'未持久保存 · 请导出';
+  return;
+ }
+ if(workspace.busy){status.textContent='正在保存到工作区…';return}
+ if(!workspace.revision){
+  status.innerHTML='<button class="small" data-act="workspace-connect">连接工作区</button>';
+  return;
+ }
+ status.innerHTML=(workspace.dirty?'草稿未保存 · 可导出草稿 ':newerRevision?'工作区有新变更 ':'<span class="dot"></span>文件工作区 ')+
+  '<button class="small" data-act="workspace-refresh">重新读取</button>'+
+  (legacyWorkspace()?'<button class="small" data-act="workspace-migrate">迁移浏览器数据</button>':'');
+}
+async function save(message){
+ if(!workspace.enabled){
+  try{localStorage.setItem(KEY,JSON.stringify(state));storageOK=true}catch{storageOK=false}
+  workspaceStatus();
+  if(message)toast(storageOK?message:'未持久保存 · 请导出');
+  return;
+ }
+ if(!workspace.revision||workspace.busy)return;
+ workspace.dirty=true;
+ workspace.busy=true;
+ workspaceStatus();
+ try{
+  state=await workspace.save(state);
+  render();
+  if(message)toast(message);
+ }catch(error){
+  toast(error.status===409?'工作区已有更新。草稿仍在本页，可先导出再重新读取。':error.message+' 草稿仍可导出。');
+ }finally{
+  workspace.busy=false;
+  workspaceStatus();
+ }
+}
+function setWorkspaceState(next){
+ state=next;
+ newerRevision=false;
+ if(!space(current)&&current!=='all'){current=state.spaces[0]?.id||'all';tab=state.spaces.length?'structure':'overview'}
+ if(selected&&!item(selected)){selected=null;selectedVersion=null;detailOpen=false}
+ render();
+}
+function connectWorkspace(){
+ modal('连接文件工作区',field('工作区凭据','credential','','input','type="password" required autocomplete="off"'),submitFoot('连接'),async form=>{
+  const next=await workspace.read(String(form.get('credential')).trim());
+  closeModal();
+  current='all';
+  tab='home';
+  setWorkspaceState(next);
+ });
+}
+async function refreshWorkspace(){
+ try{setWorkspaceState(await workspace.read());toast('已读取工作区最新版本。')}
+ catch(error){toast(error.message)}
+}
+async function previewImport(data){
+ const plan=await workspace.preview(data);
+ const additions=Object.entries(plan.additions).map(([name,count])=>h(name)+' '+count).join(' · ');
+ const conflicts=plan.conflicts.map(entry=>h(entry.collection)+' / '+h(entry.id)).join('、');
+ modal('工作区导入预览','<p>新增 '+additions+'</p>'+(conflicts?'<p class="notice warn">标识冲突 · '+conflicts+'</p>':''),
+  conflicts?'':submitFoot('导入新增数据'),conflicts?undefined:async()=>{
+   const next=await workspace.import(plan.revision,data);
+   closeModal();setWorkspaceState(next);toast('导入已完成。');
+  });
+}
+function workspaceAction(act){
+ if(!workspace.enabled)return false;
+ if(workspace.busy&&act!=='export'){toast('正在保存工作区。');return true}
+ if(act==='workspace-connect'){connectWorkspace();return true}
+ if(act==='workspace-refresh'){
+  if(workspace.dirty){
+   modal('重新读取工作区','<p>请先导出需要保留的草稿。重新读取会用服务上的最新版本替换本页草稿。</p>',
+    submitFoot('确认重新读取'),()=>{closeModal();return refreshWorkspace()});
+  }else refreshWorkspace();
+  return true;
+ }
+ if(act==='workspace-migrate'&&!workspace.busy&&!workspace.dirty){
+  const source=legacyWorkspace();
+  if(source)previewImport(source).catch(error=>toast(error.message));
+  return true;
+ }
+ if(act==='export'||act==='close-modal')return false;
+ if(workspace.busy||workspace.dirty){toast(workspace.busy?'正在保存工作区。':'请先导出草稿或重新读取工作区。');return true}
+ if(!workspace.revision){connectWorkspace();return true}
+ return false;
+}
 function event(text,spaceId=current==='all'?null:current){state.events.unshift({id:uid(),at:now(),text,spaceId,author:state.author})}
 let toastTimer;function toast(text){$('toast').textContent=text;$('toast').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').style.display='none',3000)}
 const item=id=>state.items.find(x=>x.id===id),space=id=>state.spaces.find(x=>x.id===id),version=(id,v)=>item(id)?.versions.find(a=>a.id===v),ref=(s,id)=>s?.refs.find(r=>r.itemId===id);
@@ -175,46 +195,665 @@ function currentV(id,s=space(current)){return version(id,ref(s,id)?.versionId)||
 function members(id){return state.spaces.filter(s=>ref(s,id))}
 function title(id){return currentV(id)?.title||'未知记录'}
 function getRefs(){return current==='all'?state.items.map(i=>({itemId:i.id,versionId:i.versions[0].id})):space(current)?.refs||[]}
-function persistRender(msg){save();render();if(msg)toast(msg)}
-function choose(id,v){selected=id;selectedVersion=v||currentV(id)?.id||null;detailOpen=true;renderDetail();renderMain()}
-function closeDetail(){selected=null;selectedVersion=null;detailOpen=false;render()}
-function navigate(id){current=id;tab=id==='all'?'overview':'structure';filter='';selected=null;selectedVersion=null;detailOpen=false;render()}
-function renderSidebar(){const s=state.spaces; $('sidebar').innerHTML=`<button class="primary new" data-act="new-item">＋ 新起点</button><button class="nav ${current==='all'?'active':''}" data-act="nav" data-id="all"><span class="navicon">▦</span>全部记录 <span class="count">${state.items.length}</span></button><div class="section-label">空间 / Spaces</div>${s.map(a=>`<button class="nav ${current===a.id?'active':''}" data-act="nav" data-id="${h(a.id)}"><span class="navicon">◈</span><span>${h(a.name)}</span><span class="count">${a.refs.length}</span></button>`).join('')}<button class="nav" data-act="new-space"><span class="navicon">＋</span>新建空间</button><div class="tip">记录可以独立存在，也可以进入多个空间。<br><br>各空间选择各自采用的记录与结构版本。内部部分可重叠、展开或暂不建立，不必按固定顺序进行研究与创造。</div>`}
-function cards(refs,view){const list=refs.filter(r=>{const v=version(r.itemId,r.versionId);return v&&(!filter||`${v.title} ${v.body} ${klabel(item(r.itemId).kind)}`.toLowerCase().includes(filter.toLowerCase()))});if(!list.length)return `<div class="empty">${filter?'没有匹配的记录。':'这里还没有记录。可以直接创建起点，也可以引用已经存在的记录。'}</div>`;return `<div class="${view==='list'?'listcards':'card-grid'}">${list.map(r=>{const i=item(r.itemId),v=version(i.id,r.versionId),m=members(i.id);return `<button class="record ${selected===i.id?'selected':''}" data-act="select" data-id="${h(i.id)}" data-ver="${h(v.id)}"><div class="card-top">${kindHTML(i.kind)}</div><div class="card-title">${h(v.title)}</div><div class="excerpt">${h(v.body||'暂无正文')}</div><div class="card-foot"><span>v${i.versions.indexOf(v)+1} · ${m.length?m.length+' 个空间':'独立记录'}</span><span>查看 ↗</span></div></button>`}).join('')}</div>`}
+function persistRender(msg){render();void save(msg)}
+function choose(id,v){$('detail').scrollTop=0;selected=id;selectedVersion=v||currentV(id)?.id||null;detailOpen=true;bookmark({record:id,version:selectedVersion});renderDetail();if(tab!=='journey')renderMain()}
+function closeDetail(){selected=null;selectedVersion=null;detailOpen=false;if(tab==='journey')renderDetail();else render()}
+function navigate(id,nextTab) {
+  current=id;
+  tab=nextTab||(structureHead(space(id))?.parts.length?'structure':'overview');
+  filter='';selected=null;selectedVersion=null;detailOpen=false;
+  render();window.scrollTo(0,0);
+}
+
+function pending(s) {
+  return pendingStructures(s) + state.proposals.filter(p=>p.spaceId===s.id && p.status==='open').length;
+}
+function numberOf(id,v) {
+  return 'v'+(item(id).versions.findIndex(a=>a.id===v)+1);
+}
+function originLink(id,ver,label) {
+  return `<button type="button" class="textlink" data-act="input-ref" data-id="${h(id)}" data-ver="${h(ver)}">${h(label)}</button>`;
+}
+function groupedProposals(ps) {
+  const groups=new Map();
+  for(const p of ps){
+    const key=JSON.stringify([p.spaceId,p.itemId,p.base]);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(p);
+  }
+  return [...groups.values()];
+}
+function topic(group) {
+  const [p]=group, s=space(p.spaceId), base=version(p.itemId,p.base);
+  const stale=ref(s,p.itemId)?.versionId!==p.base;
+  return `<article class="topic">
+    <div class="topic-head"><div><div class="meta"><button class="textlink" data-act="go-contributions" data-id="${h(s.id)}">${h(s.name)} ↗</button></div>
+    <h3>${originLink(p.itemId,p.base,base.title)} <span class="tag">基于 ${numberOf(p.itemId,p.base)}</span>
+    ${stale?'<span class="tag open">基线已变</span>':''}</h3></div>
+    ${group.length>1?`<button class="primary" data-act="parallel" data-id="${h(p.id)}">并排对照 · ${group.length}</button>`:''}</div>
+    ${group.map(proposalRow).join('')}</article>`;
+}
+function proposalRow(p) {
+  const v=version(p.itemId,p.next);
+  return `<div class="proposal-row"><div>
+    <div class="meta"><strong>${h(p.author)}</strong> · ${numberOf(p.itemId,p.next)} · ${fmt(p.at)} ${p.status!=='open'?`· ${h(stateLabels[p.status])} · ${h(space(p.spaceId).name)}`:''}</div>
+    <div class="card-title">${h(v.title)}</div><p>${h(short(p.reason||v.body,150))}</p>${repliesFor(p.itemId,p.next).length?`<span class="tag">${repliesFor(p.itemId,p.next).length} 条回应</span>`:""}</div>
+    <button class="small" data-act="compare" data-id="${h(p.id)}">查看差异</button></div>`;
+}
+function proposals(){
+  const ps=state.proposals.filter(p=>current==='all'||p.spaceId===current).slice().reverse();
+  const open=groupedProposals(ps.filter(p=>p.status==='open'));
+  const closed=ps.filter(p=>p.status!=='open');
+  return open.map(topic).join('')+(closed.length?`<h3 class="section">已有决定</h3>${closed.map(proposalRow).join('')}`:'')||
+    (structureContributions(space(current))?'':`<div class="empty">这里还没有提议。可以从记录详情提出修改。${current!=='all'?'<button class="textlink" data-act="home">查看整个工作区</button>':''}</div>`);
+}
+
+// Resume navigation only. Never persist private text or a draft in this bookmark.
+function bookmark(position) {
+  try{sessionStorage.setItem('concresco.lastRead',JSON.stringify(position))}catch{}
+}
+function resumeLink() {
+  try{
+    const pos=JSON.parse(sessionStorage.getItem('concresco.lastRead'));
+    if(!pos)return '';
+    const p=state.proposals.find(a=>a.id===pos.proposal);
+    const v=p?version(p.itemId,p.next):version(pos.record,pos.version);
+    if(!v)return '';
+    if(pos.step&&v.journey){
+      const step=v.journey.steps.find(s=>s.id===pos.step);
+      if(step)return journeyButton(pos.record,v.id,'继续阅读转折　'+short(step.title,48)+' →',step.id);
+    }
+    const peer=p&&state.proposals.find(a=>a.id===pos.peer&&a.itemId===p.itemId&&a.spaceId===p.spaceId&&a.base===p.base);
+    const action=peer?'parallel':p?'compare':'select';
+    const where=peer?'继续对照':p?'继续审阅':'继续阅读';
+    const label=peer?`${short(v.title,30)} / ${short(version(p.itemId,peer.next).title,30)}`:short(v.title,54);
+    return `<button class="resume textlink" data-act="${action}" data-id="${h(p?.id||pos.record)}" data-ver="${h(peer?.id||v.id)}">${where}　${h(label)} →</button>`;
+  }catch{return ''}
+}
+function pendingDraft() {
+  const d=$('dialog');
+  return d.open&&d.hasChanges?.();
+}
+function watchDraft() {
+  const d=$('dialog');
+  const values=()=>JSON.stringify([...new FormData($('modalForm'))]);
+  const initial=values();
+  d.hasChanges=()=>values()!==initial;
+}
+function dismissDialog() {
+  if(workspace.busy)return;
+  if(pendingDraft()&&!window.confirm('草稿还没有保存，确定放弃吗？'))return;
+  const d=$('dialog'), back=d.hasChanges&&d.returnToDiscussion;
+  closeModal();
+  if(back)back();
+  else if(tab==='home')renderMain();
+}
+window.addEventListener('beforeunload',e=>{
+  if(workspace.dirty||pendingDraft()){
+    e.preventDefault();
+    e.returnValue=true;
+  }
+});
+
+// A journey is one contributor's interpretation, not a reconstruction from event timestamps.
+let reading={},person='',basis='';
+const evidenceLabels={documented:'有直接依据',inferred:'推断的影响',open:'影响待验证'};
+const sourceLabels={record:'工作区原件',commit:'代码提交',excerpt:'对话摘录',observation:'实际观察'};
+const accounts=()=>{
+  const rank=r=>r.adoptedIn.length?0:r.status==='open'?1:2;
+  return globalThis.ConcrescoDomain.journeys(state).sort((a,b)=>rank(a)-rank(b));
+};
+function account(){
+  const rows=accounts();
+  return rows.find(r=>r.itemId===reading.itemId&&r.versionId===reading.versionId)||rows[0];
+}
+function standing(r){
+  const decision=r.status==='adopted'?'曾获采用':stateLabels[r.status]||'独立版本';
+  return [r.author,numberOf(r.itemId,r.versionId),decision,
+    r.adoptedIn.length?'当前采用 · '+r.adoptedIn.map(id=>space(id).name).join('、'):''].filter(Boolean).join(' · ');
+}
+function journeyButton(id,v,label='阅读发展脉络 →',step=''){
+  return `<button type="button" class="textlink" data-act="journey" data-id="${h(id)}" data-ver="${h(v)}" data-value="${h(step)}">${h(label)}</button>`;
+}
+function journeyLinks(i,v){
+  const links=[];
+  if(v.journey)links.push(journeyButton(i.id,v.id));
+  for(const row of accounts()){
+    const {steps}=version(row.itemId,row.versionId).journey;
+    for(const step of steps)if(step.sources.some(s=>s.itemId===i.id&&s.versionId===v.id)){
+      links.push(journeyButton(row.itemId,row.versionId,`${row.title} · ${numberOf(row.itemId,row.versionId)} › ${step.title}`,step.id));
+    }
+  }
+  return links.length?`<div class="trail-links"><h3>发展脉络 · 本版与相关转折</h3>${links.join('')}</div>`:'';
+}
+function journeyPreview(){
+  const rows=accounts(),r=rows[0];
+  if(!r)return '';
+  const j=version(r.itemId,r.versionId).journey;
+  return `<section class="journey-intro"><div class="eyebrow">发展脉络　/　${h(standing(r))}</div>
+    <h2>${h(r.title)}</h2><p>${h(short(j.now,185))}</p>
+    <div class="actions"><button class="primary" data-act="journey" data-id="${h(r.itemId)}" data-ver="${h(r.versionId)}">阅读 ${r.steps} 个转折 →</button>
+    <span>${rows.length>1?`另有 ${rows.length-1} 份叙述可切换`:'可按参与者查看贡献与依据'}</span></div></section>`;
+}
+function focusStep(id){
+  const el=document.getElementById('turn-'+id);
+  if(el){
+    markTurn(id);
+    el.focus({preventScroll:true});
+    el.scrollIntoView({block:'start'});
+  }
+}
+function markTurn(id){
+  const r=account();
+  if(!r)return;
+  bookmark({record:r.itemId,version:r.versionId,step:id});
+  document.querySelectorAll('.turn-index button').forEach(b=>b.setAttribute('aria-current',String(b.dataset.id===id)));
+  if($('jump-to-turn'))$('jump-to-turn').value=id;
+}
+function openJourney(id,ver,step){
+  closeModal();
+  if(id)reading={itemId:id,versionId:ver};
+  person=basis='';
+  navigate('all','journey');
+  $('detail').scrollTop=0;
+  if(step)focusStep(step);
+}
+function overviewOfSteps(){
+  const r=account();
+  if(!r)return '';
+  const {steps}=version(r.itemId,r.versionId).journey;
+  return `<div class="eyebrow">发展脉络　/　目录</div><h2>发生了哪些变化？</h2>
+    <div class="turn-index">${steps.map((s,n)=>`<button data-act="turn" data-id="${h(s.id)}"><span>${String(n+1).padStart(2,'0')}</span>${h(s.title)}</button>`).join('')}</div>
+    <p class="subtitle">点选转折会清除筛选。顺序由撰写者安排，只有标出接续的转折才主张有联系。</p>`;
+}
+function showSource(s){
+  if(s.kind==='record'){
+    const v=version(s.itemId,s.versionId);
+    return `<section><div class="meta">${sourceLabels.record} · ${h(s.label)}</div>
+      ${originLink(s.itemId,v.id,`${v.title} · ${v.author} · ${numberOf(s.itemId,v.id)} ↗`)}</section>`;
+  }
+  return `<section><div class="meta">${sourceLabels[s.kind]} · ${h(s.label)}</div>
+    ${s.kind==='excerpt'?`<blockquote>${h(s.text)}</blockquote>`:`<p>${h(s.text)}</p>`}
+    <small>${h(s.locator)}</small></section>`;
+}
+function renderJourney(){
+  const r=account(), rows=accounts();
+  const how=`<details class="journey-help" ${r?'':'open'}><summary>如何补充一份发展脉络？</summary>
+    <p>选一条空间已引用的文字记录。请有提议权限的 AI 用 concresco_list_journeys 查找现有叙述，读原件后通过 concresco_propose 提交完整的 journey。已有叙述可以引用、质疑或另写一版。</p>
+    <p>每个转折说明原来的困难、谁提出了什么、实际改变和来源。区分直接依据、推断和待验证的影响。提议经空间采用后才改变该空间的引用。</p></details>`;
+  if(!r)return `<h1>发展脉络</h1><p class="desc">还没有人叙述这里的事物是怎样发展起来的。</p>${how}`;
+  const v=version(r.itemId,r.versionId),j=v.journey;
+  const people=[...new Set(j.steps.flatMap(s=>s.people.map(p=>p.name)))];
+  const visible=j.steps.filter(s=>(!basis||s.basis===basis)&&(!person||s.people.some(p=>p.name===person)));
+  function jump(s){
+    return `<button class="textlink" data-act="turn" data-id="${h(s.id)}">${String(j.steps.indexOf(s)+1).padStart(2,'0')} ${h(s.title)}</button>`;
+  }
+  function turn(s){
+    const n=j.steps.indexOf(s)+1;
+    const from=s.parents.map(id=>j.steps.find(t=>t.id===id)),to=j.steps.filter(t=>t.parents.includes(s.id));
+    const replies=repliesFor(r.itemId,v.id).filter(i=>i.versions[0].replyTo.stepId===s.id);
+    return `<article class="turn" id="turn-${h(s.id)}" tabindex="-1">
+      <span class="turn-n">${String(n).padStart(2,'0')}</span>
+      <div class="actions"><span class="meta">${h(s.when)}</span><span class="basis ${s.basis}">${evidenceLabels[s.basis]}</span></div>
+      <h2>${h(s.title)}</h2><p class="before">${h(s.before)}</p>
+      <p class="insight">${h(s.insight)}</p>
+      ${s.people.map(p=>`<p class="actor"><b>${h(p.name)}</b> ${h(p.action)}</p>`).join('')}
+      <p class="result"><strong>${s.basis==='open'?'目前':'后来'}</strong>${h(s.after)}</p>
+      <div class="actions"><button class="small" data-act="evidence" data-id="${h(s.id)}" aria-expanded="false">查看依据 · ${s.sources.length}</button>
+      <button class="textlink" data-act="turn-reply" data-id="${h(s.id)}">回应这个转折</button></div>
+      <div class="sources" hidden>${s.sources.map(showSource).join('')}
+        <p class="subtitle">摘录、提交说明和观察由撰写者提供。工作区原件固定到所引版本。</p></div>
+      ${from.length?`<div class="turn-links">接续 ${from.map(jump).join(' ')}</div>`:''}
+      ${to.length?`<div class="turn-links">后续 ${to.map(jump).join(' ')}</div>`:''}
+      ${replies.map(replyRow).join('')}</article>`;
+  }
+  const chip=(key,label,active,action)=>`<button class="small" aria-pressed="${active}" data-act="${action}" data-id="${h(key)}">${h(label)}</button>`;
+  return `<section class="journey"><div class="toolbar"><div class="eyebrow">发展脉络　/　${j.steps.length} 个转折</div>
+      <button class="textlink" data-act="home">返回工作区</button></div>
+    ${rows.length>1?`<select aria-label="切换叙述" id="accounts">${rows.map((a,n)=>`<option value="${n}" ${a.itemId===r.itemId&&a.versionId===v.id?'selected':''}>${h(a.title+' · '+standing(a))}</option>`).join('')}</select>`:''}
+    <h1>${h(v.title)}</h1><div class="meta">${h(standing(r))}${r.spaceId?'　提议空间 · '+h(space(r.spaceId).name):''}</div>
+    <p class="lead">${h(j.now)}</p><div class="ask"><strong>还在追问</strong> ${h(j.open)}</div>
+    <div class="actions">${originLink(r.itemId,v.id,'查看记录与回应 ↗')}
+      ${r.proposalId?`<button class="textlink" data-act="compare" data-id="${h(r.proposalId)}">审阅这份提议</button>`:''}</div>
+    ${j.note?`<details><summary>来源与归因说明</summary><p>${h(j.note)}</p></details>`:''}
+    <select aria-label="跳到转折" id="jump-to-turn">
+      <option value="">目录 · 跳到任一转折并清除筛选</option>
+      ${j.steps.map((s,n)=>`<option value="${h(s.id)}">${n+1}　${h(s.title)}</option>`).join('')}
+    </select>
+    <div class="filters"><div class="actions">${chip('','全部参与者',!person,'person')}${people.map(p=>chip(p,p,person===p,'person')).join('')}</div>
+    <div class="actions">${chip('','全部影响',!basis,'basis')}${Object.entries(evidenceLabels).map(([k,l])=>chip(k,l,basis===k,'basis')).join('')}
+    <span class="meta" aria-live="polite">${visible.length} / ${j.steps.length} 个转折</span></div></div>
+    ${visible.length?visible.map(turn).join(''):'<p class="empty">没有符合两项筛选的转折。可选择全部影响或全部参与者。</p>'}
+    ${how}<button data-act="journey">回到开头 ↑</button></section>`;
+}
+function journeyDiff(v){
+  if(!v.journey)return diffContent(v);
+  const j=v.journey;
+  return [diffContent(v),'','发展脉络',j.now,j.open,j.note,...j.steps.flatMap(s=>[
+    `${s.when} · ${s.title} [${s.id}] · ${evidenceLabels[s.basis]}`,s.before,s.insight,
+    ...s.people.map(p=>p.name+' · '+p.action),s.after,'接续 '+s.parents.join(' / '),
+    ...s.sources.map(a=>sourceLabels[a.kind]+' · '+a.label+' · '+(a.kind==='record'?a.itemId+' / '+a.versionId:a.locator+' · '+a.text))
+  ])].join('\n');
+}
+
+function renderHome() {
+  const groups=groupedProposals(state.proposals.filter(p=>p.status==='open').reverse());
+  const structures=state.spaces.reduce((n,s)=>n+pendingStructures(s),0);
+  const total=structures+groups.reduce((n,g)=>n+g.length,0);
+  const replies=state.items.filter(i=>i.versions[0].replyTo).reverse();
+  const questions=state.items.filter(i=>i.kind==='question');
+  const hasContent=state.items.length||state.spaces.length;
+  return `<div class="eyebrow">Concresco &nbsp; / &nbsp; Workspace</div>
+    <div class="toolbar home-title"><h1>工作区总览</h1><button data-act="search-all">搜索全部版本</button></div>
+    <p class="desc">${state.spaces.length} 个空间　${state.items.length} 条记录　${total} 项待讨论</p>
+    ${journeyPreview()}
+    ${resumeLink()}
+    ${hasContent?'':`<section class="topic"><h2>从什么开始？</h2><p>先记下一个问题、一段观察或一个想法。以后再决定怎样组织它。</p><div class="actions"><button class="primary" data-act="new-item">写下第一条记录</button><button data-act="new-space">建立空间</button></div></section>`}
+    ${total?`<section class="section"><div class="toolbar"><h2>待讨论 <span class="tag open">${total}</span></h2><button class="textlink" data-act="go-contributions" data-id="all">贡献与决定 →</button></div>
+    ${groups.slice(0,3).map(topic).join('')}
+    ${groups.length>3?`<button class="textlink" data-act="go-contributions" data-id="all">另有 ${groups.length-3} 组提议 →</button>`:''}
+    ${structures?structureContributions(null,true):''}</section>`:''}
+    ${replies.length?`<section class="section"><h2>最近回应</h2><div class="panel">${replies.slice(0,3).map(replyRow).join('')}</div></section>`:''}
+    ${state.spaces.length?`<section class="section"><div class="toolbar"><h2>空间</h2><button class="textlink" data-act="new-space">＋ 新建空间</button></div>
+    <div class="home-spaces">${state.spaces.map(s=>`<button data-act="nav" data-id="${h(s.id)}"><strong>${h(s.name)}</strong>
+    <span class="excerpt">${h(s.description)}</span><span class="meta">${s.refs.length} 条记录${pending(s)?` · ${pending(s)} 项待讨论`:''}</span></button>`).join('')}</div></section>`:''}
+    ${questions.length?`<section class="section"><h2>问题记录</h2>${cards(questions.slice(-4).reverse().map(i=>({itemId:i.id,versionId:i.versions[0].id})),'list')}</section>`:''}
+    ${!total&&!state.spaces.length&&state.items.length?cards(getRefs().slice(-6).reverse(),'cards'):''}`;
+}
+function contextPanel() {
+  return `<div class="eyebrow">Workspace &nbsp; / &nbsp; Activity</div><h2>近期变化</h2>
+    ${state.events.slice(0,5).map(e=>`<div class="activity"><div class="meta">${h(e.author)} · ${fmt(e.at)}</div>${h(e.text)}
+    ${space(e.spaceId)?`<button class="textlink" data-act="nav" data-id="${h(e.spaceId)}" title="${h(space(e.spaceId).name)}">进入所属空间 ↗</button>`:''}</div>`).join('')||'<p class="desc">还没有工作区活动。</p>'}
+    <button class="textlink" data-act="all-history">查看全部历史 →</button>`;
+}
+function renderSidebar() {
+  $('sidebar').innerHTML=`<button class="primary new" data-act="new-item">＋ 新起点</button>
+    <button class="nav ${tab==='home'?'active':''}" data-act="home"><span class="navicon">◉</span>工作区总览</button>
+    <button class="nav ${tab==='journey'?'active':''}" data-act="journey"><span class="navicon">↳</span>发展脉络</button>
+    <button class="nav ${current==='all'&&tab!=='home'&&tab!=='journey'?'active':''}" data-act="nav" data-id="all"><span class="navicon">▦</span>全部记录 <span class="count">${state.items.length}</span></button>
+    <div class="section-label">空间 / Spaces</div>
+    ${state.spaces.map(s=>`<button class="nav ${current===s.id?'active':''}" data-act="nav" data-id="${h(s.id)}"><span class="navicon">◈</span><span>${h(s.name)}${pending(s)?`<small>${pending(s)} 项待讨论</small>`:''}</span><span class="count">${s.refs.length}</span></button>`).join('')}
+    <button class="nav" data-act="new-space"><span class="navicon">＋</span>新建空间</button>`;
+}
+
+
+function repliesFor(id,ver) {
+  return state.items.filter(i=>{
+    const a=i.versions[0].replyTo;
+    return a?.itemId===id && (ver===undefined||a.versionId===ver);
+  }).reverse();
+}
+function replyButton(id,ver) {
+  return `<button type="button" data-act="respond" data-id="${h(id)}" data-ver="${h(ver)}">写回应</button>`;
+}
+function replyRow(i) {
+  const v=i.versions[0], a=v.replyTo, target=version(a.itemId,a.versionId);
+  return `<div class="reply">
+    <div class="meta"><strong>${h(v.author)}</strong> · ${h(a.stance)} · ${fmt(v.at)}</div>
+    ${citationLink(i,numberOf(a.itemId,a.versionId)+' · '+short(target.title,60))}
+    ${a.quote?`<blockquote>${h(short(a.quote,180))}</blockquote>`:''}
+    <div class="reply-body">${h(short(v.body,280))}</div>
+    ${originLink(i.id,v.id,'展开回应 ↗')}
+  </div>`;
+}
+function replyContext(i,v) {
+  const a=i.versions[0].replyTo;
+  if(!a)return '';
+  const target=version(a.itemId,a.versionId);
+  return `<div class="notice"><strong>${h(a.stance)} · ${v!==i.versions[0]?'初始回应的出处':'回应原文'}</strong><br>
+    ${citationLink(i,numberOf(a.itemId,a.versionId)+' · '+target.title)}
+    ${a.quote?`<blockquote>${h(a.quote)}</blockquote>`:a.stepId?'':'（整版）'}</div>`;
+}
+function thread(id,ver,showOthers=false) {
+  const replies=repliesFor(id,ver);
+  const others=showOthers?repliesFor(id).filter(i=>i.versions[0].replyTo.versionId!==ver):[];
+  return (replies.length?`<section class="thread"><h3>对 ${numberOf(id,ver)} 的回应 · ${replies.length}</h3>${replies.map(replyRow).join('')}</section>`:'')+
+    (others.length?`<details class="thread"><summary>其他版本的回应 · ${others.length}</summary>
+      <p class="subtitle">这些回应只针对原来引用的版本。</p>${others.map(replyRow).join('')}</details>`:'');
+}
+
+// Keep the form open across concurrent edits. A retry is always an explicit user decision.
+async function saveDiscussion(next) {
+  validate(next);
+  if(!workspace.enabled) {
+    state=next;
+    await save();
+    return;
+  }
+  if(workspace.busy)throw Error('正在保存。');
+  workspace.busy=true;
+  workspaceStatus();
+  try {
+    state=await workspace.save(next);
+    newerRevision=false;
+  }catch(e){
+    if(e.status===409){
+      setWorkspaceState(await workspace.read());
+      throw Error('工作区已更新，已重新读取。草稿已保留，请核对后再保存。');
+    }
+    throw Error(e.status===403?'当前身份没有工作区编辑权限。请先复制保留草稿。':e.message);
+  }finally{
+    workspace.busy=false;
+    workspaceStatus();
+  }
+}
+function composeCandidate(p,q) {
+  const s=space(p.spaceId), i=item(p.itemId);
+  const base=version(i.id,ref(s,i.id)?.versionId);
+  if(!base||base.payload)return;
+  const sources=[p,q].map(a=>version(i.id,a.next));
+  const sourceNames=sources.map(v=>`${numberOf(i.id,v.id)} ${v.title}`).join('、');
+  modal('提出另一份方案',`<p class="meta">${h(s.name)}</p>
+    <p>从当前采用的 ${numberOf(i.id,base.id)} 起草。提交后新增一份候选，保留两份原方案。</p>
+    <div class="diff-grid">${sources.map(v=>`<details class="reference-copy" ${matchMedia('(min-width:801px)').matches?'open':''}>
+      <summary>${h(v.author)} · ${numberOf(i.id,v.id)} · ${h(v.title)}</summary>
+      <div class="bodytext">${h(v.body)}</div>${thread(i.id,v.id)}</details>`).join('')}</div>
+    ${field('标题','title',base.title,'input','required maxlength="160"')}
+    ${field('新内容','body',base.body,'textarea','maxlength="50000" style="min-height:170px"')}
+    ${field('为什么提出这一改变？','reason',short('对照 '+sourceNames,600)+'\n','textarea','maxlength="3000"')}`,
+    submitFoot('提交提议'),async form=>{
+      const title=trim(form.get('title')),body=String(form.get('body')),reason=trim(form.get('reason'));
+      if(!title)throw Error('请输入标题。');
+      if(title===base.title&&body===base.body)throw Error('请对基线内容作出修改。');
+      if(ref(space(s.id),i.id)?.versionId!==base.id)throw Error('该空间已更换基线。请先复制草稿，再从新版本起草。');
+      const next=structuredClone(state), at=now(), author=state.author;
+      const id=uid(), candidate=uid();
+      next.items.find(a=>a.id===i.id).versions.push({id:candidate,parent:base.id,title,body,author,at,note:reason});
+      next.proposals.push({id,spaceId:s.id,itemId:i.id,base:base.id,next:candidate,reason,citations:sources.map(v=>({versionId:v.id,stance:'对照参考'})),status:'open',author,at});
+      next.events.unshift({id:uid(),spaceId:s.id,at,author,text:`提出对「${base.title}」的修改「${title}」`});
+      await saveDiscussion(next);
+      closeModal();
+      render();
+      compare(id);
+    });
+  watchDraft();
+  $('dialog').returnToDiscussion=()=>parallel(p.id,q.id);
+}
+function respond(id,ver,back,step) {
+  const target=version(id,ver);
+  if(!target)return;
+  const raw=step?'':target.body.replace(/\r\n?/g,'\n');
+  const stances=['回应','支持','质疑','补充','反例','证据','替代方案'];
+  modal('写回应',`<h3>${h(target.title)} · ${numberOf(id,ver)}</h3>
+    <p class="meta">${h(target.author)} · ${fmt(target.at)}</p>
+    ${raw?`<label for="original">可在原文里选中一句，自动引用</label>
+      <textarea id="original" readonly></textarea>
+      <div class="actions"><button type="button" id="quoteSelection" class="small">引用选中文字</button>
+      <button type="button" id="resetQuote" class="small flat">回应整版</button></div>`:''}
+    <div id="quoted" class="notice" aria-live="polite">${step?`回应转折「${h(step.title)}」<br>${h(step.insight)}<br>${h(step.after)}`:"将回应这个版本的全部内容。"}</div>
+    ${selectField('回应方式','stance',stances.map(s=>[s,s]),'回应')}
+    ${field('你的回应','body','','textarea','required maxlength="50000" placeholder="你的判断、理由、证据或还想弄清的问题…"')}
+    <p class="subtitle">保存为工作区内的独立研究记录。所有有读取权限的参与者都能看到。不会改变采用版本。</p>`,
+    submitFoot('保存回应'),async form=>{
+      const body=trim(form.get('body'));
+      if(quoteError)throw Error('请重新选中原文，或明确选择「回应整版」。');
+      if(!body)throw Error('请写下你的回应。');
+      const stance=String(form.get('stance'));
+      const replyTo={itemId:id,versionId:ver,stance,...anchor};
+      const next=structuredClone(state);
+      const recordId=uid(), versionId=uid(), title=short(`${stance} · ${target.title}`,150);
+      next.items.push({id:recordId,kind:'research',versions:[{
+        id:versionId,parent:null,title,body,replyTo,author:state.author,at:now()
+      }]});
+      next.events.unshift({id:uid(),spaceId:null,at:now(),author:state.author,text:`${stance}「${target.title}」${numberOf(id,ver)}`});
+      await saveDiscussion(next);
+      closeModal();
+      render();
+      if(back)back();
+      else choose(id,ver);
+      toast(storageOK?'回应已保存，采用版本未改变。':'未持久保存 · 请导出');
+    });
+  watchDraft();
+  let anchor=step?{stepId:step.id}:{}, quoteError=false;
+  $('dialog').returnToDiscussion=back;
+  if(raw){
+    const source=$('original');
+    source.value=raw;
+    source.setSelectionRange(0,0);
+    source.scrollTop=0;
+    source.onselect=()=>{
+      if(source.selectionEnd>source.selectionStart)$('quoteSelection').click();
+    };
+    source.onkeydown=e=>{
+      if(!e.shiftKey||!['ArrowLeft','ArrowRight','End','Home'].includes(e.key))return;
+      e.preventDefault();
+      const start=source.selectionStart,end=source.selectionEnd;
+      if(e.key==='Home')source.setSelectionRange(0,end);
+      if(e.key==='End')source.setSelectionRange(start,raw.length);
+      if(e.key==='ArrowRight')source.setSelectionRange(start,end+(raw.codePointAt(end)>65535?2:1));
+      if(e.key==='ArrowLeft')source.setSelectionRange(Math.max(0,start-(start>=2&&raw.codePointAt(start-2)>65535?2:1)),end);
+    };
+    $('quoteSelection').onclick=()=>{
+      const start=source.selectionStart,quote=raw.slice(start,source.selectionEnd);
+      if(!quote.trim()){
+        quoteError=true;
+        $('quoted').textContent='未选中原文。请重新选择或点击「回应整版」。';
+        source.focus();return;
+      }
+      quoteError=false;
+      anchor={start,quote};
+      $('quoted').textContent='引用原文　'+quote;
+      $('modalError').textContent='';
+    };
+    $('resetQuote').onclick=()=>{
+      anchor={};quoteError=false;source.setSelectionRange(0,0);
+      $('quoted').textContent='将回应这个版本的全部内容。';
+      $('modalError').textContent='';
+    };
+  }
+}
+
+function discussionLinks(p) {
+  const links=(p.citations||[]).map(c=>{
+    const source=version(p.itemId,c.versionId);
+    return `<div class="notice">${h(c.stance)} · ${originLink(p.itemId,c.versionId,numberOf(p.itemId,c.versionId)+' '+source.title)}
+      ${c.quote?`<blockquote>${h(c.quote)}</blockquote>`:''}</div>`;
+  });
+  for(const other of state.proposals){
+    if(other.itemId!==p.itemId||!other.citations?.some(c=>c.versionId===p.next))continue;
+    links.push(`<button type="button" class="textlink" data-act="compare" data-id="${h(other.id)}">后续提议 · ${h(other.author)} · ${h(version(p.itemId,other.next).title)} ↗</button>`);
+  }
+  return links.length?`<div class="discussion-links">${links.join('')}</div>`:'';
+}
+function relatedDiscussions(s){
+  if(!s)return '';
+  const ids=new Set(s.refs.map(r=>r.itemId));
+  const other=state.proposals.filter(p=>p.status==='open'&&p.spaceId!==s.id&&ids.has(p.itemId));
+  if(!other.length)return '';
+  return `<section class="section"><h2>共享记录在其他空间的讨论</h2>
+    ${groupedProposals(other).map(group=>{
+      const [p]=group;
+      return `<div class="notice">${h(space(p.spaceId).name)} · ${group.length} 项待讨论<br>
+        <button class="textlink" data-act="${group.length>1?'parallel':'compare'}" data-id="${h(p.id)}">${h(version(p.itemId,p.base).title)} · ${group.length>1?'对照方案':'查看提议'} ↗</button></div>`;
+    }).join('')}</section>`;
+}
+function parallel(id,otherId) {
+  const p=state.proposals.find(a=>a.id===id);
+  if(!p)return;
+  const group=state.proposals.filter(a=>a.itemId===p.itemId&&a.spaceId===p.spaceId&&a.base===p.base);
+  const q=group.find(a=>a.id===otherId&&a!==p)||group.find(a=>a!==p&&a.status==='open')||group.find(a=>a!==p);
+  if(!q)return;
+  bookmark({proposal:p.id,peer:q.id});
+  const base=version(p.itemId,p.base);
+  function column(a,b,left){
+    const v=version(a.itemId,a.next);
+    return `<section class="candidate">
+      ${group.length>2?`<select aria-label="${left?'左':'右'}侧方案" data-peer="${h(b.id)}" data-side="${left?'left':'right'}">
+      ${group.filter(c=>c!==b).map(c=>`<option value="${h(c.id)}" ${a===c?'selected':''}>${numberOf(c.itemId,c.next)} · ${h(c.author)} · ${h(version(c.itemId,c.next).title)}</option>`).join('')}</select>`:''}
+      <div class="meta">${h(a.author)} · ${numberOf(a.itemId,a.next)} · ${h(stateLabels[a.status])}</div>
+      <h3>${h(v.title)}</h3>
+      ${a.reason?`<div class="why">${h(a.reason)}</div>`:''}
+      <div class="bodytext">${h(v.payload?diffContent(v):v.body)}</div>
+      ${v.journey?journeyButton(a.itemId,v.id):''}
+      <div class="actions">${replyButton(a.itemId,a.next)}<button type="button" data-act="compare" data-id="${h(a.id)}">与基线比较</button></div>
+      ${discussionLinks(a)}${thread(a.itemId,a.next)}
+    </section>`;
+  }
+  modal('并排对照',`<div class="meta">${h(space(p.spaceId).name)}</div>
+    <details class="shared-base"><summary>共同基线 · ${numberOf(p.itemId,p.base)}　${h(base.title)}</summary>
+    <div class="bodytext">${h(base.payload?diffContent(base):base.body)}${base.journey?journeyButton(p.itemId,base.id):''}</div></details>
+    <div class="diff-grid">${column(p,q,true)}${column(q,p,false)}</div>`,
+    `<button type="button" data-act="close-modal">关闭</button>
+    ${ref(space(p.spaceId),p.itemId)&&!currentV(p.itemId,space(p.spaceId)).payload&&!currentV(p.itemId,space(p.spaceId)).journey&&![p,q].some(a=>version(a.itemId,a.next).payload||version(a.itemId,a.next).journey)
+      ?'<button type="button" class="primary" id="compose">提出另一份方案</button>':''}`);
+  if($('compose'))$('compose').onclick=()=>composeCandidate(p,q);
+  $('dialog').returnToDiscussion=()=>parallel(p.id,q.id);
+  for(const select of $('dialog').querySelectorAll('[data-peer]')){
+    select.onchange=()=>select.dataset.side==='left'?parallel(select.value,q.id):parallel(p.id,select.value);
+  }
+}
+
+function cards(refs,view) {
+  const query=trim(filter).toLowerCase();
+  const globalSearch=query && current==='all';
+  const results=[];
+  for(const r of refs) {
+    const i=item(r.itemId);
+    const versions=globalSearch?i.versions.slice().reverse():[version(i.id,r.versionId)];
+    for(const v of versions){
+      const proposals=state.proposals.filter(p=>p.itemId===i.id && p.next===v.id);
+      const fields=[v.title,v.body,v.author,v.note,v.replyTo?.quote,v.replyTo?.stance,v.journey&&journeyDiff(v),klabel(i.kind),...proposals.map(p=>p.reason)];
+      const match=query&&fields.find(text=>typeof text==='string'&&text.toLowerCase().includes(query));
+      if(query&&!match)continue;
+      const start=match?Math.max(0,match.toLowerCase().indexOf(query)-28):0;
+      const excerpt=match? (start?'…':'')+match.slice(start) : v.body;
+      const m=members(i.id);
+      const status=proposals.map(p=>`${space(p.spaceId).name} · ${stateLabels[p.status]}`).join(' / ');
+      const exact=m.filter(s=>ref(s,i.id).versionId===v.id).length;
+      results.push(`<button class="record ${selected===i.id&&selectedVersion===v.id?'selected':''}" data-act="select" data-id="${h(i.id)}" data-ver="${h(v.id)}">
+        <div class="card-top">${kindHTML(i.kind)}<span class="meta">${h(v.author)}</span></div>
+        <div class="card-title">${h(v.title)}</div><div class="excerpt">${h(excerpt||'暂无正文')}</div>
+        ${globalSearch&&status?`<div class="meta">${h(status)}</div>`:''}
+        <div class="card-foot"><span>${numberOf(i.id,v.id)} · ${exact?exact+' 个空间采用':m.length?'未采用':'独立记录'}</span><span>查看 ↗</span></div></button>`);
+    }
+  }
+  if(!results.length)return `<div class="empty">${query?'没有匹配的记录。':'这里还没有记录。可以直接创建起点，也可以引用已经存在的记录。'}</div>`;
+  return (globalSearch?`<p class="subtitle">找到 ${results.length} 个匹配版本，包含未采用的候选。</p>`:'')+
+    `<div class="${view==='list'?'listcards':'card-grid'}">${results.join('')}</div>`;
+}
+function proposalLinks(i,v) {
+  const ps=state.proposals.filter(p=>p.itemId===i.id&&(p.base===v.id||p.next===v.id));
+  return ps.length?`<div class="detail-section"><h3>相关提议 · ${ps.length}</h3>${ps.map(p=>
+    `<div class="linkrow"><button class="flat small" data-act="compare" data-id="${h(p.id)}">
+      ${h(p.author)} · ${numberOf(i.id,p.next)} · ${h(space(p.spaceId).name)} ↗</button>
+      <span class="tag ${h(p.status)}">${h(stateLabels[p.status])}</span></div>`).join('')}</div>`:'';
+}
+function followCitation(responseId) {
+  const a=first(responseId).replyTo;
+  closeModal();
+  if(a.stepId)return openJourney(a.itemId,a.versionId,a.stepId);
+  choose(a.itemId,a.versionId);
+  if(!a.quote)return;
+  const raw=version(a.itemId,a.versionId).body.replace(/\r\n?/g,'\n');
+  const body=$('detail').querySelector('.bodytext');
+  body.innerHTML=h(raw.slice(0,a.start))+'<mark>'+h(a.quote)+'</mark>'+h(raw.slice(a.start+a.quote.length));
+  const mark=body.querySelector('mark');
+  $('detail').scrollTop+=mark.getBoundingClientRect().top-$('detail').getBoundingClientRect().top-170;
+}
+function citationLink(i,label) {
+  const a=first(i.id).replyTo;
+  if(a.stepId)label+=' › '+version(a.itemId,a.versionId).journey.steps.find(s=>s.id===a.stepId).title;
+  return `<button type="button" class="textlink" data-act="citation" data-id="${h(i.id)}">${h(label)} ↗</button>`;
+}
 function graph(refs){const ns=refs.filter(r=>item(r.itemId)&&(!filter||`${title(r.itemId)} ${currentV(r.itemId)?.body}`.toLowerCase().includes(filter.toLowerCase())));if(!ns.length)return '<div class="empty">暂无可呈现的记录。</div>';const nodes=ns.slice(0,60);const W=680,H=Math.max(290,Math.ceil(nodes.length/3)*100+35),cols=Math.min(3,nodes.length);const pos=new Map(nodes.map((r,i)=>[r.itemId,{x:(i%cols+.5)*W/cols,y:52+Math.floor(i/cols)*100}]));const edges=state.relations.filter(r=>pos.has(r.from)&&pos.has(r.to));return `<div class="network"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="当前空间的记录关系"><defs><marker id="arr" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6 Z" fill="#81998a"/></marker></defs>${edges.map(r=>{const a=pos.get(r.from),b=pos.get(r.to),dx=b.x-a.x,dy=b.y-a.y,d=Math.max(Math.abs(dx)/91,Math.abs(dy)/28,1),sx=a.x+dx/d,sy=a.y+dy/d,ex=b.x-dx/d,ey=b.y-dy/d;return `<path d="M${sx} ${sy} L${ex} ${ey}" stroke="#9aaa9e" stroke-width="1.3" fill="none" marker-end="url(#arr)"/>`}).join('')}${nodes.map(r=>{const p=pos.get(r.itemId),i=item(r.itemId),v=version(r.itemId,r.versionId);return `<g class="node" tabindex="0" role="button" aria-label="${h(v.title)}" data-act="select" data-id="${h(i.id)}" data-ver="${h(v.id)}"><rect x="${p.x-90}" y="${p.y-26}" width="180" height="52" rx="9" fill="${selected===i.id?'#e6eee8':'#f8faf7'}" stroke="${selected===i.id?'#71947e':'#d7e1d8'}"/><text x="${p.x}" y="${p.y-6}" font-size="10" fill="#64806b" text-anchor="middle">${h(klabel(i.kind))}</text><text x="${p.x}" y="${p.y+12}" font-size="12" font-weight="600" fill="#273c2e" text-anchor="middle">${h(short(v.title,13))}</text></g>`}).join('')}</svg></div><div class="statusbar">${edges.length} 条显式关系 · 图中最多呈现 60 条记录。线不代表工作顺序。</div><div class="rel-list">${edges.map(r=>`<div class="rel"><button class="flat small" data-act="select" data-id="${h(r.from)}">${h(title(r.from))}</button><span class="tag">${h(r.type)} →</span><button class="flat small" data-act="select" data-id="${h(r.to)}">${h(title(r.to))}</button></div>`).join('')||'<div class="subtitle">当前没有内部关系，可在记录详情中添加。</div>'}</div>`}
 function simulation(){if(!ref(space(current),'econ-model'))return '<div class="empty">这个空间没有可用的演示模型。</div>';return `<div class="simulation"><div class="eyebrow">可交互工具 · 演示</div><h2>简单支出乘数</h2><p class="desc">ΔY = ΔG / (1 − c)。仅为简化教学模型，并非现实预测。</p><div class="sim-fields"><div class="field"><label for="mpc">边际消费倾向 c <span id="mpcLabel">${state.sim.mpc.toFixed(2)}</span></label><input id="mpc" type="range" min="0" max=".95" step=".05" value="${state.sim.mpc}"></div><div class="field"><label for="spend">额外支出 ΔG <span id="spendLabel">${state.sim.spend}</span> 单位</label><input id="spend" type="range" min="0" max="100" step="1" value="${state.sim.spend}"></div></div><div class="sim-stat"><div><span class="subtitle">模型推算的产出变化</span><div class="sim-num" id="simResult">—</div></div><span class="subtitle" id="multiplier"></span></div><svg class="sim-chart" viewBox="0 0 500 154" role="img" aria-label="额外支出与产出变化比较"><text x="8" y="34" fill="#657368" font-size="12">支出变化</text><rect x="100" y="17" width="360" height="25" rx="4" fill="#edf1ed"/><rect id="barG" x="100" y="17" width="0" height="25" rx="4" fill="#a2b6a7"/><text x="8" y="87" fill="#657368" font-size="12">产出变化</text><rect x="100" y="70" width="360" height="25" rx="4" fill="#edf1ed"/><rect id="barY" x="100" y="70" width="0" height="25" rx="4" fill="#315e4b"/><text x="100" y="125" font-size="11" fill="#68746c">相对比例（随参数变化重新缩放）</text></svg><button class="primary" data-act="save-sim">将本次结果保存为研究记录</button><div class="notice">模型假设：价格固定、存在闲置产能、无税收、无进口、无利率反应。计算结果不是现实观测。此工具为原型内置示例，并非通用代码运行器。</div></div>`}
 function updateSim(){if(!$('simResult'))return;let {mpc,spend}=state.sim,y=spend/(1-mpc);$('mpcLabel').textContent=mpc.toFixed(2);$('spendLabel').textContent=spend;$('simResult').textContent=y.toFixed(2)+' 单位';$('multiplier').textContent='乘数 '+(1/(1-mpc)).toFixed(2);const max=Math.max(y,spend,1);$('barG').setAttribute('width',360*spend/max);$('barY').setAttribute('width',360*y/max)}
-function proposals(){const ps=state.proposals.filter(p=>current==='all'||p.spaceId===current).slice().reverse();if(!ps.length)return '<div class="empty">还没有贡献提议。在任意空间记录的详情中，选择「提出修改」，即可创建独立版本并比较。</div>';return ps.map(p=>{const v=version(p.itemId,p.next);return `<div class="proposal-row"><div style="min-width:0"><span class="tag ${h(p.status)}">${h(stateLabels[p.status])}</span><div class="card-title">${h(v.title)}</div><p>${h(short(p.reason,130))}</p><div class="meta">${h(p.author)} · ${h(space(p.spaceId).name)} · ${fmt(p.at)}</div></div><button class="small" data-act="compare" data-id="${h(p.id)}">查看差异</button></div>`}).join('')}
 function events(){const ev=state.events.filter(e=>current==='all'||e.spaceId===current||e.spaceId===null);return ev.length?`<div class="panel">${ev.map(e=>`<div class="event"><time>${fmt(e.at)}</time><div><strong>${h(e.author)}</strong><br>${h(e.text)}</div></div>`).join('')}</div>`:'<div class="empty">暂无历史记录。</div>'}
-function renderMain(){const s=space(current),all=current==='all'||!s,rs=getRefs(),view=s?.view||'cards',pnum=state.proposals.filter(p=>p.status==='open'&&(all||p.spaceId===current)).length+(all?state.spaces.reduce((n,x)=>n+pendingStructures(x),0):pendingStructures(s));let html=`<div class="eyebrow">${all?'ALL RECORDS':'OBJECT SPACE'} · CONCRESCO</div><div class="spacehead"><div><h1>${all?'全部记录':h(s.name)}</h1><p class="desc">${all?'不要求记录先属于一个对象或空间。这里显示各记录的原始版本；空间内可采用不同版本。':h(s.description||'一个可以继续形成、组织和发展的空间。')}</p></div><div class="actions">${all?'':`<button class="small" data-act="link-item">引用记录</button><button class="small" data-act="edit-space">编辑空间</button>`}<button class="primary" data-act="new-item">＋ 创建记录</button><button data-act="new-table">＋ 数据表</button></div></div><div class="tabs">${[...(!all?[['structure','结构']]:[]),['overview',all?'全部记录':'记录'],['research','研究'],['contributions','贡献'+(pnum?' · '+pnum:'')],['history','历史']].map(([id,label])=>`<button class="tab ${tab===id?'active':''}" data-act="tab" data-id="${id}">${label}</button>`).join('')}</div>`;
+function renderMain(){if(tab==='journey'){$('main').innerHTML=renderJourney();return}if(tab==='home'){$('main').innerHTML=renderHome();return}const s=space(current),all=current==='all'||!s,rs=getRefs(),view=s?.view||'cards',pnum=state.proposals.filter(p=>p.status==='open'&&(all||p.spaceId===current)).length+(all?state.spaces.reduce((n,x)=>n+pendingStructures(x),0):pendingStructures(s));let html=`<div class="eyebrow">${all?'ALL RECORDS':'OBJECT SPACE'} · CONCRESCO</div><div class="spacehead"><div><h1>${all?'全部记录':h(s.name)}</h1><p class="desc">${all?'默认展示初版。搜索会查找所有版本的标题、正文、作者、提议理由、发展脉络和回应引文。':h(s.description||'一个可以继续形成、组织和发展的空间。')}</p></div><div class="actions">${all?'':`<button class="small" data-act="link-item">引用记录</button><button class="small" data-act="edit-space">编辑空间</button>`}<button class="primary" data-act="new-item">＋ 创建记录</button><button data-act="new-table">＋ 数据表</button></div></div><div class="tabs">${[...(!all?[['structure','结构']]:[]),['overview','记录'],['research','研究'],['contributions','贡献'+(pnum?' · '+pnum:'')],['history','历史']].map(([id,label])=>`<button class="tab ${tab===id?'active':''}" data-act="tab" data-id="${id}">${label}</button>`).join('')}</div>`;
  if(tab==='structure'&&!all)html+=structureView(s);
- else if(tab==='overview'||tab==='research'){const list=tab==='research'?rs.filter(r=>['question','research','observation','activity','tool','dataset'].includes(item(r.itemId).kind)):rs;html+=`<div class="toolbar"><h2>${tab==='research'?'研究与探索':'空间中的记录'} <span class="muted" style="font-size:12px;font-weight:400">${list.length}</span></h2><input type="search" id="search" class="search-input" placeholder="搜索记录…" aria-label="搜索记录" value="${h(filter)}">${!all&&tab==='overview'?`<div class="seg" aria-label="视图选择">${[['cards','卡片'],['list','脉络'],['network','关系'],...(ref(s,'econ-model')?[['simulation','模拟']]:[])].map(([id,label])=>`<button data-act="view" data-id="${id}" class="${view===id?'active':''}">${label}</button>`).join('')}</div>`:''}</div><div id="recordArea">${tab==='overview'&&view==='network'?graph(list):tab==='overview'&&view==='simulation'?simulation():cards(list,view)}</div>`;if(tab==='overview'&&all){const un=state.items.filter(i=>!members(i.id).length).length;html+=`<div class="notice">${un} 条记录目前独立存在。可选中任意记录，从它形成一个新空间，或引用到已有空间。</div>`}}
- else if(tab==='contributions')html+=`<div class="toolbar"><h2>贡献与演化</h2><span class="subtitle">记录版本与空间结构分别采用</span></div>${structureContributions(all?null:s)}${proposals()}`;
+ else if(tab==='overview'||tab==='research'){const list=tab==='research'?rs.filter(r=>['question','research','observation','activity','tool','dataset'].includes(item(r.itemId).kind)):rs;html+=`<div class="toolbar"><h2>${tab==='research'?'研究与探索':all?'记录':'空间中的记录'} <span class="muted" style="font-size:12px;font-weight:400">${list.length}</span></h2><input type="search" id="search" class="search-input" placeholder="搜索记录…" aria-label="搜索记录" value="${h(filter)}">${!all&&tab==='overview'?`<div class="seg" aria-label="视图选择">${[['cards','卡片'],['list','脉络'],['network','关系'],...(ref(s,'econ-model')?[['simulation','模拟']]:[])].map(([id,label])=>`<button data-act="view" data-id="${id}" class="${view===id?'active':''}">${label}</button>`).join('')}</div>`:''}</div><div id="recordArea">${tab==='overview'&&view==='network'?graph(list):tab==='overview'&&view==='simulation'?simulation():cards(list,view)}</div>`;if(tab==='overview'&&all){const un=state.items.filter(i=>!members(i.id).length).length;html+=`<div class="notice">${un} 条记录目前独立存在。可选中任意记录，从它形成一个新空间，或引用到已有空间。</div>`}}
+ else if(tab==='contributions')html+=`<div class="toolbar"><h2>贡献与演化</h2><span class="subtitle">记录版本与空间结构分别采用</span></div>${structureContributions(all?null:s)}${proposals()}${relatedDiscussions(s)}`;
  else html+=`<div class="toolbar"><h2>变化历史</h2><span class="subtitle">本地记录 · 不代表外部现实变化</span></div>${events()}`;
- html+=`<footer>Concresco · 设计与运行雏形 &nbsp; | &nbsp; 本地数据、单机参与、示例内容可修改</footer>`;$('main').innerHTML=html;updateSim();}
-function renderDetail(){const i=item(selected),v=version(selected,selectedVersion)||currentV(selected);$('detail').classList.toggle('open',detailOpen&&!!i);$('overlay').classList.toggle('show',detailOpen&&!!i);if(!i||!v){$('detail').innerHTML='<div class="detail-top"><span class="eyebrow" style="margin:0">CONTEXT</span></div><div style="padding:25px 3px"><h2>选择一个记录</h2><p class="desc">查看其内容、版本、所处空间、关系以及可以进行的改变。</p><div class="notice">空间不是记录的唯一容器。同一记录可以被多个空间引用，并保留各自的采用版本。</div></div>';return}const active=ref(space(current),i.id);const ms=members(i.id),rel=state.relations.filter(r=>r.from===i.id||r.to===i.id);$('detail').innerHTML=`<div class="detail-top"><span class="eyebrow" style="margin:0">RECORD DETAIL</span><button class="flat small" data-act="close-detail" aria-label="关闭详情">✕</button></div>${kindHTML(i.kind)}<div class="title">${h(v.title)}</div><div class="meta">v${i.versions.indexOf(v)+1} · ${h(v.author)} · ${fmt(v.at)}${active?.versionId===v.id?' · 当前采用':''}</div><div class="bodytext">${h(v.body||'暂无正文')}</div>${v.payload?.type==='table'?tableDetail(i,v):''}<div class="actions"><button class="primary" data-act="${active&&active.versionId===v.id?'propose':'revise'}">${active&&active.versionId===v.id?'提出修改':'创建分支版本'}</button><button data-act="space-from-item">形成新空间</button><button data-act="link-to-space">引用到空间</button></div><div class="detail-section"><h3>所属空间 · ${ms.length}</h3>${ms.length?ms.map(s=>`<div class="linkrow"><button class="flat small" data-act="nav" data-id="${h(s.id)}">◈ ${h(s.name)}</button><span class="tag">采用 v${i.versions.indexOf(version(i.id,ref(s,i.id).versionId))+1}</span></div>`).join(''):'<p class="subtitle">目前是一条独立记录。</p>'}${active?'<button class="flat small danger" data-act="unlink">移出当前空间（不删除记录）</button>':''}${active?`<div class="subtitle" style="margin-top:8px">当前结构位置：${h(structureHead(space(current)).parts.filter(p=>p.members.includes(i.id)).map(p=>p.name).join('、')||'尚未编入部分')}</div>`:''}</div><div class="detail-section"><h3>关系 · ${rel.length}</h3>${rel.map(r=>{const out=r.from===i.id,other=out?r.to:r.from;return `<div class="linkrow"><button class="flat small" data-act="select" data-id="${h(other)}">${out?'→':'←'} ${h(title(other))}</button><span class="tag">${h(r.type)}</span></div>`}).join('')||'<p class="subtitle">尚未建立关系。</p>'}<button class="small" data-act="new-relation">＋ 建立关系</button></div><div class="detail-section"><h3>版本 · ${i.versions.length}</h3>${i.versions.slice().reverse().map(a=>`<div class="linkrow"><button class="flat small" data-act="select" data-id="${h(i.id)}" data-ver="${h(a.id)}">v${i.versions.indexOf(a)+1} ${h(short(a.title,17))}</button>${a.id===v.id?'<span class="tag">正在查看</span>':a.id===active?.versionId?'<span class="tag">已采用</span>':''}</div>`).join('')}<div class="meta">记录 ID：${h(i.id)}</div></div>`}
-function render(){renderSidebar();renderMain();renderDetail();save()}
-function modal(title,content,foot='',submit){const d=$('dialog');d.innerHTML=`<form id="modalForm"><div class="modal-head"><h2 id="modalTitle">${h(title)}</h2><button type="button" class="flat" data-act="close-modal" aria-label="关闭">✕</button></div><div class="modal-content">${content}<div id="modalError" role="alert" style="color:#9b443b;font-size:13px"></div></div><div class="modal-foot">${foot||'<button type="button" data-act="close-modal">关闭</button>'}</div></form>`;if(!d.open)d.showModal();$('modalForm').onsubmit=e=>{e.preventDefault();if(submit){try{submit(new FormData(e.target))}catch(err){$('modalError').textContent=err.message||'操作失败'}}};}
-function closeModal(){$('dialog').close()}
+ html+=`<footer>Concresco · ${workspace.enabled?'文件工作区':'单文件模式 · 浏览器本地数据'}</footer>`;$('main').innerHTML=html;updateSim();}
+function renderDetail(){const i=item(selected),v=version(selected,selectedVersion)||currentV(selected);$('detail').classList.toggle('open',detailOpen&&!!i);$('overlay').classList.toggle('show',detailOpen&&!!i);if(!i||!v){$('detail').innerHTML=tab==='journey'?overviewOfSteps():contextPanel();return}const active=ref(space(current),i.id);const ms=members(i.id),rel=state.relations.filter(r=>r.from===i.id||r.to===i.id);$('detail').innerHTML=`<div class="detail-top"><span class="eyebrow" style="margin:0">RECORD DETAIL</span><button class="flat small" data-act="close-detail" aria-label="关闭详情">✕</button></div>${kindHTML(i.kind)}<div class="title">${h(v.title)}</div><div class="meta">v${i.versions.indexOf(v)+1} · ${h(v.author)} · ${fmt(v.at)}${active?.versionId===v.id?' · 当前采用':''}</div><div class="bodytext">${h(v.body||'暂无正文')}</div>${v.payload?.type==='table'?tableDetail(i,v):''}${journeyLinks(i,v)}${replyContext(i,v)}<div class="actions">${replyButton(i.id,v.id)}<button class="primary" data-act="${active&&active.versionId===v.id?'propose':'revise'}">${active&&active.versionId===v.id?'提出修改':'创建分支版本'}</button><button data-act="space-from-item">形成新空间</button><button data-act="link-to-space">引用到空间</button></div>${thread(i.id,v.id,true)}${state.proposals.filter(p=>p.itemId===i.id&&p.next===v.id).map(discussionLinks).join('')}${proposalLinks(i,v)}<div class="detail-section"><h3>所属空间 · ${ms.length}</h3>${ms.length?ms.map(s=>`<div class="linkrow"><button class="flat small" data-act="follow-space" data-id="${h(s.id)}">◈ ${h(s.name)}</button><span class="tag">采用 v${i.versions.indexOf(version(i.id,ref(s,i.id).versionId))+1}</span></div>`).join(''):'<p class="subtitle">目前是一条独立记录。</p>'}${active?'<button class="flat small danger" data-act="unlink">移出当前空间（不删除记录）</button>':''}${active?`<div class="subtitle" style="margin-top:8px">当前结构位置：${h(structureHead(space(current)).parts.filter(p=>p.members.includes(i.id)).map(p=>p.name).join('、')||'尚未编入部分')}</div>`:''}</div><div class="detail-section"><h3>关系 · ${rel.length}</h3>${rel.map(r=>{const out=r.from===i.id,other=out?r.to:r.from;return `<div class="linkrow"><button class="flat small" data-act="select" data-id="${h(other)}">${out?'→':'←'} ${h(title(other))}</button><span class="tag">${h(r.type)}</span></div>`}).join('')||'<p class="subtitle">尚未建立关系。</p>'}<button class="small" data-act="new-relation">＋ 建立关系</button></div><div class="detail-section"><h3>版本 · ${i.versions.length}</h3>${i.versions.slice().reverse().map(a=>`<div class="linkrow"><button class="flat small" data-act="select" data-id="${h(i.id)}" data-ver="${h(a.id)}">v${i.versions.indexOf(a)+1} ${h(short(a.title,17))}</button>${a.id===v.id?'<span class="tag">正在查看</span>':a.id===active?.versionId?'<span class="tag">已采用</span>':''}</div>`).join('')}<div class="meta">记录 ID：${h(i.id)}</div></div>`}
+function render(){renderSidebar();renderMain();renderDetail();workspaceStatus()}
+function modal(title,content,foot='',submit){const d=$('dialog');d.returnToDiscussion=null;d.hasChanges=null;d.scrollTop=0;d.classList.toggle('wide',['并排对照','贡献比较','提出另一份方案'].includes(title));d.innerHTML=`<form id="modalForm"><div class="modal-head"><h2 id="modalTitle">${h(title)}</h2><button type="button" class="flat" data-act="close-modal" aria-label="关闭">✕</button></div><div class="modal-content">${content}<div id="modalError" role="alert" style="color:#9b443b;font-size:13px"></div></div><div class="modal-foot">${foot||'<button type="button" data-act="close-modal">关闭</button>'}</div></form>`;if(!d.open)d.showModal();$('modalForm').onsubmit=async e=>{e.preventDefault();if(submit){try{await submit(new FormData(e.target))}catch(err){const error=$('modalError');if(error)error.textContent=err.message||'操作失败'}}};}
+function closeModal(){if($('dialog').open)$('dialog').close()}
 const field=(label,name,value='',type='input',extra='')=>`<div class="field"><label for="f-${name}">${h(label)}</label>${type==='textarea'?`<textarea id="f-${name}" name="${name}" ${extra}>${h(value)}</textarea>`:`<input id="f-${name}" name="${name}" value="${h(value)}" ${extra}>`}</div>`;
 const selectField=(label,name,options,chosen='',extra='')=>`<div class="field"><label for="f-${name}">${h(label)}</label><select id="f-${name}" name="${name}" ${extra}>${options.map(([id,label])=>`<option value="${h(id)}" ${id===chosen?'selected':''}>${h(label)}</option>`).join('')}</select></div>`;
 const submitFoot=label=>`<button type="button" data-act="close-modal">取消</button><button class="primary" type="submit">${label}</button>`;
 function createItem({kind,title,body,spaceId,author,payload}){const id=uid(),v=uid();state.items.push({id,kind,versions:[{id:v,parent:null,title,body,author,at:now(),...(payload?{payload}: {})}]});if(spaceId)space(spaceId).refs.push({itemId:id,versionId:v});event(`创建${klabel(kind)}「${title}」${spaceId?'并纳入空间':'（独立记录）'}`,spaceId||null);return{id,v}}
 function newItem(){modal('创建新起点',`<p class="desc">可以从任何性质的记录开始。不需要先定义对象或目标。</p>${selectField('性质','kind',Object.entries(kinds).filter(([k])=>k!=='dataset').map(([k,a])=>[k,a[0]]),'question')}${field('标题','title','','input','required maxlength="160"')}${field('内容','body','','textarea','maxlength="50000" placeholder="观察、问题、想法、材料说明……"')}${selectField('初始所在空间','space',[['','暂不加入空间'],...state.spaces.map(s=>[s.id,s.name])],space(current)?.id||'')}`,submitFoot('创建记录'),f=>{const title=trim(f.get('title'));if(!title)throw Error('请输入标题。');const sp=String(f.get('space'));const r=createItem({kind:String(f.get('kind')),title,body:trim(f.get('body')),spaceId:sp,author:state.author});closeModal();current=sp||'all';tab='overview';filter='';selected=r.id;selectedVersion=r.v;detailOpen=true;persistRender('新起点已创建。')})}
-function newSpace(from=false){const i=from?item(selected):null,v=from?(version(selected,selectedVersion)||currentV(selected)):null;modal(from?'从记录形成新空间':'新建空间',`${from?`<p class="notice">引用「${h(v.title)}」的当前所选版本，不复制原件。</p>`:'<p class="desc">空间可以从明确对象开始，也可以暂时为空。</p>'}${field('名称','name',v?.title||'','input','required maxlength="100"')}${field('说明','description','','textarea','maxlength="5000"')}`,submitFoot('建立空间'),f=>{let name=trim(f.get('name'));if(!name)throw Error('请输入空间名称。');let s={id:uid(),name,description:trim(f.get('description')),refs:i?[{itemId:i.id,versionId:v.id}]:[],view:'cards',createdAt:now()};s.structure=initialStructure(s);state.spaces.push(s);event(`形成空间「${name}」${i?'，引用「'+v.title+'」':''}`,s.id);closeModal();current=s.id;tab='structure';filter='';selected=i?.id||null;selectedVersion=v?.id||null;detailOpen=!!i;persistRender('空间已建立。')})}
+function newSpace(from=false){const i=from?item(selected):null,v=from?(version(selected,selectedVersion)||currentV(selected)):null;modal(from?'从记录形成新空间':'新建空间',`${from?`<p class="notice">引用「${h(v.title)}」的当前所选版本，不复制原件。</p>`:'<p class="desc">空间可以从明确对象开始，也可以暂时为空。</p>'}${field('名称','name',v?.title||'','input','required maxlength="100"')}${field('说明','description','','textarea','maxlength="5000"')}`,submitFoot('建立空间'),f=>{let name=trim(f.get('name'));if(!name)throw Error('请输入空间名称。');let s={id:uid(),name,description:trim(f.get('description')),refs:i?[{itemId:i.id,versionId:v.id}]:[],view:'cards',createdAt:now()};s.structure=initialStructure(s);state.spaces.push(s);event(`形成空间「${name}」${i?'，引用「'+v.title+'」':''}`,s.id);closeModal();current=s.id;tab='overview';filter='';selected=i?.id||null;selectedVersion=v?.id||null;detailOpen=!!i;persistRender('空间已建立。')})}
 function editSpace(){const s=space(current);if(!s)return;modal('编辑空间',field('名称','name',s.name,'input','required maxlength="100"')+field('说明','description',s.description,'textarea','maxlength="5000"'),submitFoot('保存'),f=>{const name=trim(f.get('name'));if(!name)throw Error('请输入空间名称。');const old=s.name;s.name=name;s.description=trim(f.get('description'));event(`更新空间「${old}」的名称或说明`,s.id);closeModal();persistRender('空间说明已更新。')})}
-function linkItem(){const s=space(current);if(!s)return;const available=state.items.filter(i=>!ref(s,i.id));if(!available.length){toast('所有记录都已引用到此空间。');return}const opts=available.flatMap(i=>i.versions.map((v,j)=>[`${i.id}|${v.id}`,`${v.title} · v${j+1}`]));modal('引用已有记录',`<p class="desc">选择确切版本。记录本身仍保持独立，其他空间的采用状态不会改变。</p>${selectField('记录及版本','record',opts,opts[0][0])}`,submitFoot('引用'),f=>{const [id,v]=String(f.get('record')).split('|');if(ref(s,id)||!version(id,v))throw Error('引用已存在或版本无效。');s.refs.push({itemId:id,versionId:v});event(`引用「${version(id,v).title}」`,s.id);closeModal();selected=id;selectedVersion=v;detailOpen=true;persistRender('已引用原记录。')})}
-function linkToSpace(){const i=item(selected),v=version(selected,selectedVersion)||currentV(selected);const opts=state.spaces.filter(s=>!ref(s,i.id)).map(s=>[s.id,s.name]);if(!opts.length){toast('所有现有空间都已引用此记录；可以形成新空间。');return}modal('引用到已有空间',`<p class="desc">引用「${h(v.title)}」v${i.versions.indexOf(v)+1}，不复制原件。</p>${selectField('目标空间','space',opts,opts[0][0])}`,submitFoot('引用'),f=>{const s=space(String(f.get('space')));if(!s||ref(s,i.id))throw Error('目标空间或引用无效。');s.refs.push({itemId:i.id,versionId:v.id});event(`引用「${v.title}」`,s.id);closeModal();persistRender('引用已建立。')})}
+function linkItem(){const s=space(current);if(!s)return;const available=state.items.filter(i=>!ref(s,i.id));if(!available.length){toast('所有记录都已引用到此空间。');return}const opts=available.flatMap(i=>i.versions.map((v,j)=>[`${i.id}|${v.id}`,`${v.title} · v${j+1}`]));modal('引用已有记录',`<p class="desc">选择确切版本。记录本身仍保持独立，其他空间的采用状态不会改变。</p>${selectField('记录及版本','record',opts,opts[0][0])}`,submitFoot('引用'),async f=>{const [id,v]=String(f.get('record')).split('|');if(ref(s,id)||!version(id,v))throw Error('引用已存在或版本无效。');if(workspace.enabled){const next=await workspace.reference(s.id,id,v);closeModal();selected=id;selectedVersion=v;detailOpen=true;setWorkspaceState(next);toast('已引用原记录。');return}s.refs.push({itemId:id,versionId:v});event(`引用「${version(id,v).title}」`,s.id);closeModal();selected=id;selectedVersion=v;detailOpen=true;persistRender('已引用原记录。')})}
+function linkToSpace(){const i=item(selected),v=version(selected,selectedVersion)||currentV(selected);const opts=state.spaces.filter(s=>!ref(s,i.id)).map(s=>[s.id,s.name]);if(!opts.length){toast('所有现有空间都已引用此记录；可以形成新空间。');return}modal('引用到已有空间',`<p class="desc">引用「${h(v.title)}」v${i.versions.indexOf(v)+1}，不复制原件。</p>${selectField('目标空间','space',opts,opts[0][0])}`,submitFoot('引用'),async f=>{const s=space(String(f.get('space')));if(!s||ref(s,i.id))throw Error('目标空间或引用无效。');if(workspace.enabled){const next=await workspace.reference(s.id,i.id,v.id);closeModal();setWorkspaceState(next);toast('引用已建立。');return}s.refs.push({itemId:i.id,versionId:v.id});event(`引用「${v.title}」`,s.id);closeModal();persistRender('引用已建立。')})}
 function relation(){const i=item(selected);const opts=state.items.filter(a=>a.id!==i.id).map(a=>[a.id,title(a.id)]);if(!opts.length){toast('至少需要两条记录。');return}modal('建立关系',`<p class="desc">从「${h(title(i.id))}」指向另一条记录。关系类型由参与者决定。</p>${selectField('目标记录','to',opts,opts[0][0])}${field('关系类型','type','相关','input','required maxlength="50"')}`,submitFoot('建立关系'),f=>{const to=String(f.get('to')),type=trim(f.get('type'));if(!item(to)||!type)throw Error('请选择目标并填写关系类型。');if(state.relations.some(r=>r.from===i.id&&r.to===to&&r.type===type))throw Error('同样的关系已存在。');state.relations.push({id:uid(),from:i.id,to,type});event(`建立关系「${title(i.id)}」—${type}→「${title(to)}」`,space(current)?.id||null);closeModal();persistRender('关系已建立。')})}
-function propose(mode){const i=item(selected),v=version(i.id,selectedVersion)||currentV(i.id),s=space(current),isProposal=mode==='propose'&&ref(s,i.id)?.versionId===v.id;if(v.payload?.type==='table'){editTable(i,v,isProposal);return}modal(isProposal?'提出修改':'创建分支版本',`<p class="desc">基于 v${i.versions.indexOf(v)+1} 创建新的不可覆盖版本。${isProposal?'提议待讨论，当前空间的采用版本保持不变。':'此操作不自动改变任何空间的采用版本。可引用至新空间作为独立发展方向。'}</p>${field('标题','title',v.title,'input','required maxlength="160"')}${field('新内容','body',v.body,'textarea','maxlength="50000" style="min-height:230px"')}${field(isProposal?'为什么提出这一改变？':'版本说明','reason','','textarea','maxlength="3000" style="min-height:74px" placeholder="改变了什么、依据是什么（可选）"')}`,submitFoot(isProposal?'提交提议':'创建版本'),f=>{const t=trim(f.get('title')),body=String(f.get('body')),reason=trim(f.get('reason'));if(!t)throw Error('请输入标题。');if(t===v.title&&body===v.body)throw Error('内容没有发生改变。');const n={id:uid(),parent:v.id,title:t,body,author:state.author,at:now(),note:reason};i.versions.push(n);if(isProposal){state.proposals.push({id:uid(),spaceId:s.id,itemId:i.id,base:v.id,next:n.id,reason,status:'open',author:state.author,at:now()});event(`提出对「${v.title}」的修改：v${i.versions.length}（尚未采用）`,s.id)}else event(`从「${v.title}」创建分支版本 v${i.versions.length}`,s?.id||null);selectedVersion=n.id;closeModal();if(isProposal)tab='contributions';persistRender(isProposal?'提议已提交，原版本不变。':'分支版本已创建。')})}
+function propose(mode){const i=item(selected),v=version(i.id,selectedVersion)||currentV(i.id),s=space(current),isProposal=mode==='propose'&&ref(s,i.id)?.versionId===v.id;if(v.payload?.type==='table'){editTable(i,v,isProposal);return}modal(isProposal?'提出修改':'创建分支版本',`<p class="desc">基于 v${i.versions.indexOf(v)+1} 创建新的不可覆盖版本。${v.journey?'将原样保留发展脉络。修改转折内容请通过 MCP 提交。':''}${isProposal?'提议待讨论，当前空间的采用版本保持不变。':'此操作不自动改变任何空间的采用版本。可引用至新空间作为独立发展方向。'}</p>${field('标题','title',v.title,'input','required maxlength="160"')}${field('新内容','body',v.body,'textarea','maxlength="50000" style="min-height:230px"')}${field(isProposal?'为什么提出这一改变？':'版本说明','reason','','textarea','maxlength="3000" style="min-height:74px" placeholder="改变了什么、依据是什么（可选）"')}`,submitFoot(isProposal?'提交提议':'创建版本'),f=>{const t=trim(f.get('title')),body=String(f.get('body')),reason=trim(f.get('reason'));if(!t)throw Error('请输入标题。');if(t===v.title&&body===v.body)throw Error('内容没有发生改变。');const n={id:uid(),parent:v.id,title:t,body,...(v.journey&&{journey:v.journey}),author:state.author,at:now(),note:reason};i.versions.push(n);if(isProposal){state.proposals.push({id:uid(),spaceId:s.id,itemId:i.id,base:v.id,next:n.id,reason,status:'open',author:state.author,at:now()});event(`提出对「${v.title}」的修改：v${i.versions.length}（尚未采用）`,s.id)}else event(`从「${v.title}」创建分支版本 v${i.versions.length}`,s?.id||null);selectedVersion=n.id;closeModal();if(isProposal)tab='contributions';persistRender(isProposal?'提议已提交，原版本不变。':'分支版本已创建。')})}
 function diffLines(a,b){let A=a.split('\n'),B=b.split('\n');if(A.length*B.length>1000000)return {a:A.map(l=>[l,'']),b:B.map(l=>[l,'']),limited:true};let dp=Array.from({length:A.length+1},()=>new Uint32Array(B.length+1));for(let i=A.length-1;i>=0;i--)for(let j=B.length-1;j>=0;j--)dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);let x=0,y=0,aa=[],bb=[];while(x<A.length||y<B.length){if(x<A.length&&y<B.length&&A[x]===B[y]){aa.push([A[x++],'']);bb.push([B[y++],''])}else if(y<B.length&&(x===A.length||dp[x][y+1]>=dp[x+1][y])){bb.push([B[y++],'add'])}else aa.push([A[x++],'del'])}return{a:aa,b:bb,limited:false}}
-function compare(id){const p=state.proposals.find(p=>p.id===id);if(!p)return;const i=item(p.itemId),a=version(i.id,p.base),b=version(i.id,p.next),s=space(p.spaceId),r=ref(s,i.id),stale=r?.versionId!==p.base,d=diffLines(diffContent(a),diffContent(b));modal('贡献比较',`<div class="actions"><span class="tag ${h(p.status)}">${h(stateLabels[p.status])}</span><span class="subtitle">${h(s.name)} · ${h(p.author)}</span></div><p class="proposal-note" style="margin-top:12px">${h(p.reason||'未填写说明')}</p>${stale&&p.status==='open'?'<div class="notice warn">当前空间采用的版本已改变，或引用已移除。不能覆盖采用此旧基线提议；可保留分支，并从当前版本重新提出修改。</div>':''}<div class="diff-grid"><div class="diff-col"><h3>原基线 · v${i.versions.indexOf(a)+1}</h3>${d.a.map(([t,c])=>`<div class="diff-line ${c}">${h(t)||'&nbsp;'}</div>`).join('')}</div><div class="diff-col"><h3>新版本 · v${i.versions.indexOf(b)+1}</h3>${d.b.map(([t,c])=>`<div class="diff-line ${c}">${h(t)||'&nbsp;'}</div>`).join('')}</div></div><p class="subtitle" style="margin-top:10px">${d.limited?'内容过长，显示并排原文，未进行行级标记。':'绿色为新增行，红色为删除行。这是文本与结构化行差异，不是语义裁决。'}</p>`,`<button type="button" data-act="close-modal">关闭</button>${p.status==='open'?`<button type="button" data-act="decide" data-id="${h(p.id)}" data-value="kept">保留分支</button><button type="button" class="primary" data-act="decide" data-id="${h(p.id)}" data-value="adopted" ${stale?'disabled':''}>在本空间采用</button>`:''}`)}
+function publicationLink(proposal){
+ const url=proposal.source?.url;
+ if(proposal.source?.type!=='github-pull-request')return '';
+ if(proposal.source?.verified!==true)return '<p class="subtitle">外部来源声明（未验证）：'+h(String(url||proposal.source?.type||''))+'</p>';
+ if(typeof url!=='string'||!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9][0-9]*$/.test(url))return '';
+ return '<p class="subtitle"><a href="'+h(url)+'" target="_blank" rel="noopener noreferrer">GitHub PR 来源</a> · 已验证</p>';
+}
+function compare(id){const p=state.proposals.find(p=>p.id===id);if(!p)return;bookmark({proposal:p.id});const i=item(p.itemId),a=version(i.id,p.base),b=version(i.id,p.next),s=space(p.spaceId),r=ref(s,i.id),stale=r?.versionId!==p.base,d=diffLines(journeyDiff(a),journeyDiff(b));modal('贡献比较',`<div class="actions"><span class="tag ${h(p.status)}">${h(stateLabels[p.status])}</span><span class="subtitle">${h(s.name)} · ${h(p.author)} · ${fmt(p.at)}</span></div><p class="proposal-note" style="margin-top:12px">${h(p.reason||'未填写说明')}</p>${publicationLink(p)}${a.journey?journeyButton(i.id,a.id,'阅读原脉络'):''} ${b.journey?journeyButton(i.id,b.id):a.journey?'<div class="notice warn">新版本不含原有发展脉络。</div>':''}${discussionLinks(p)}${stale&&p.status==='open'?'<div class="notice warn">当前空间采用的版本已改变，或引用已移除。不能覆盖采用此旧基线提议；可保留分支，并从当前版本重新提出修改。</div>':''}<div class="diff-grid"><div class="diff-col"><h3>原基线 · v${i.versions.indexOf(a)+1}</h3>${d.a.map(([t,c])=>`<div class="diff-line ${c}">${h(t)||'&nbsp;'}</div>`).join('')}</div><div class="diff-col"><h3>新版本 · v${i.versions.indexOf(b)+1}</h3>${d.b.map(([t,c])=>`<div class="diff-line ${c}">${h(t)||'&nbsp;'}</div>`).join('')}</div></div><p class="subtitle" style="margin-top:10px">${d.limited?'内容过长，显示并排原文，未进行行级标记。':'绿色为新增行，红色为删除行。这是文本与结构化行差异，不是语义裁决。'}</p>${thread(i.id,b.id)}`,`<button type="button" data-act="close-modal">关闭</button>${replyButton(i.id,b.id)}${state.proposals.some(a=>a!==p&&a.itemId===p.itemId&&a.base===p.base&&a.spaceId===p.spaceId)?`<button type="button" data-act="parallel" data-id="${h(p.id)}">并排对照</button>`:""}${p.status==='open'?`<button type="button" data-act="decide" data-id="${h(p.id)}" data-value="kept">保留分支</button><button type="button" class="primary" data-act="decide" data-id="${h(p.id)}" data-value="adopted" ${stale?'disabled':''}>在本空间采用</button>`:''}`);$('dialog').returnToDiscussion=()=>compare(id)}
 function decide(id,value){const p=state.proposals.find(p=>p.id===id),s=space(p?.spaceId),r=ref(s,p?.itemId);if(!p||p.status!=='open')return;if(value==='adopted'){if(r?.versionId!==p.base){toast('基线已变化，不能直接采用。');return}r.versionId=p.next}else if(value!=='kept')return;p.status=value;p.decidedAt=now();event(`${value==='adopted'?'采用':'保留分支'}「${version(p.itemId,p.next).title}」；${value==='adopted'?'仅改变此空间所选版本':'当前采用版本保持不变'}`,s.id);if(value==='adopted'&&selected===p.itemId&&current===s.id)selectedVersion=p.next;closeModal();persistRender(value==='adopted'?'已采用新版本，其他空间不受影响。':'分支已保留。')}
 function saveSim(){const s=space(current),{mpc,spend}=state.sim;if(!s)return;const result=spend/(1-mpc);const r=createItem({kind:'research',title:`乘数模拟结果 · c=${mpc.toFixed(2)}`,body:`演示模型：ΔY = ΔG / (1 − c)\n边际消费倾向 c = ${mpc.toFixed(2)}\n额外政府支出 ΔG = ${spend} 单位\n模型产出变化 ΔY = ${result.toFixed(2)} 单位\n\n这是一项简化模型计算结果，不是现实观察。假设见「简单支出乘数 · 演示模型」。`,spaceId:s.id,author:state.author});state.relations.push({id:uid(),from:r.id,to:'econ-model',type:'模型计算结果'});selected=r.id;selectedVersion=r.v;detailOpen=true;persistRender('模拟结果已保存为独立研究记录。')}
 function exportData(){const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Concresco-data-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);toast('已生成本地数据备份。')}
-function about(){modal('关于 Concresco v0.3',`<p><strong>在 v0.2 基础上发展的第三版雏形。</strong></p><p>保留独立记录、跨空间引用、版本、关系、贡献与模拟工具。新增可展开、可重叠的空间内部部分；结构可独立编辑、提交、比较、采用、保留分支并继续发展任意历史版本。</p><p>组织结构与记录内容是两种变化；结构历史保存部分和记录身份关系，不是当时全部内容的快照。新增版本化原生数据表、表格计算、精确输入版本与计算结果；支持 v0.1/v0.2 导出数据。</p><div class="notice">这是浏览器单机原型，不含账号、联网协作、真实 AI 接入、权限治理、通用插件沙盒或自动语义合并。数据仅保存在当前浏览器（如果支持本地存储）；建议定期导出 JSON。</div>${field('本地参与者名称','author',state.author,'input','required maxlength="80"')}<p class="subtitle">导入数据将替换当前本地数据；请先导出备份。初始资料是对讨论的摘要或明确标注的示例，并非正式采纳结果。</p>`,submitFoot('保存设置'),f=>{let name=trim(f.get('author'));if(!name)throw Error('参与者名称不能为空。');state.author=name;closeModal();persistRender('本地参与者名称已更新。')})}
-document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el||el.disabled)return;const {act,id,ver,value}=el.dataset;switch(act){case'struct-edit':startStructDraft();break;case'struct-continue':startStructDraft(id,ver,'continue');break;case'struct-reapply':startStructDraft(id,ver,'reapply');break;case'draft-add':case'draft-part':case'draft-remove':case'draft-move':editStructDraft(act,id,value);break;case'struct-compare':compareStructure(id,ver);break;case'struct-decide':decideStructure(id,ver,value);break;case'struct-focus':{const target=document.getElementById('part-'+id);if(target){target.scrollIntoView({behavior:'smooth',block:'center'});target.classList.add('flash');setTimeout(()=>target.classList.remove('flash'),1000)}break}case'new-table':editTable();break;case'table-full':showTable(id,ver);break;case'table-run':runTableDialog(id,ver);break;case'input-ref':{closeModal();choose(id,ver);break}case'nav':navigate(id);break;case'new-item':newItem();break;case'new-space':newSpace();break;case'edit-space':editSpace();break;case'space-from-item':newSpace(true);break;case'select':choose(id,ver);break;case'close-detail':closeDetail();break;case'tab':tab=id;filter='';renderMain();break;case'view':{const s=space(current);if(s){s.view=id;save();renderMain()}break}case'link-item':linkItem();break;case'link-to-space':linkToSpace();break;case'new-relation':relation();break;case'propose':propose('propose');break;case'revise':propose('revise');break;case'compare':compare(id);break;case'decide':decide(id,value);break;case'save-sim':saveSim();break;case'close-modal':closeModal();break;case'export':exportData();break;case'import':$('importFile').click();break;case'about':about();break;case'unlink':{const s=space(current),i=item(selected);if(!s||!i)break;if(structureHead(s).parts.some(p=>p.members.includes(i.id))){toast('这条记录仍在当前采用的结构中。请先采用移除此记录位置的结构变更，再移出空间。');break}modal('移出当前空间',`<p>移出「${h(title(i.id))}」的引用？原记录、所有版本、关系及其他空间不受影响。</p>`,`<button type="button" data-act="close-modal">取消</button><button type="submit" class="danger">移出引用</button>`,()=>{s.refs=s.refs.filter(r=>r.itemId!==i.id);event(`移出「${title(i.id)}」的空间引用，保留原件`,s.id);closeModal();selected=null;detailOpen=false;persistRender('已移出引用。')});break}}});
+function about(){modal('关于 Concresco',`<p><strong>Concresco v0.4 · 文件持久化工作区与多协议协作雏形。</strong></p><p>保留独立记录、跨空间引用、版本、关系、贡献与模拟工具。空间内部结构可独立编辑、提交、比较、采用、保留分支并继续发展任意历史版本。</p><p>支持版本化原生数据表、受控表格计算、精确输入版本引用与 v0.1–v0.3 数据导入。</p><div class="notice">服务模式使用文件工作区，可通过浏览器、HTTP API、CLI 和 MCP 访问。单文件模式使用当前浏览器保存原型数据。</div>${field('本地参与者名称','author',state.author,'input','required maxlength="80"')}<p class="subtitle">${workspace.enabled?'服务模式下导入会先显示新增与冲突预览，不会静默覆盖现有记录。':'单文件模式下导入数据将替换当前浏览器本地数据；请先导出备份。'}初始资料是对讨论的摘要或明确标注的示例，并非正式采纳结果。</p>`,submitFoot('保存设置'),f=>{let name=trim(f.get('author'));if(!name)throw Error('参与者名称不能为空。');state.author=name;closeModal();persistRender('本地参与者名称已更新。')})}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el||el.disabled)return;const {act,id,ver,value}=el.dataset;if(workspaceAction(act))return;switch(act){
+case'journey':openJourney(id,ver,value);break;
+case'turn':person=basis='';renderMain();focusStep(id);break;
+case'person':case'basis':{
+  if(act==='person')person=id;else basis=id;
+  renderMain();
+  [...document.querySelectorAll('.filters button')].find(b=>b.dataset.act===act&&b.dataset.id===id)?.focus();
+  break;
+}
+case'evidence':{
+  markTurn(id);
+  const panel=el.closest('.turn').querySelector('.sources');
+  panel.hidden=!panel.hidden;
+  el.setAttribute('aria-expanded',String(!panel.hidden));
+  el.textContent=el.textContent.replace(panel.hidden?'收起':'查看',panel.hidden?'查看':'收起');
+  break;
+}
+case'turn-reply':{
+  const r=account();
+  const step=version(r.itemId,r.versionId).journey.steps.find(s=>s.id===id);
+  respond(r.itemId,r.versionId,()=>focusStep(id),step);
+  break;
+}
+case'home':navigate('all','home');break;
+case'all-history':navigate('all','history');break;
+case'go-contributions':navigate(id,'contributions');break;
+case'search-all':navigate('all');$('search').focus();break;
+case'parallel':parallel(id,ver);break;
+case'citation':followCitation(id);break;
+case'respond':respond(id,ver,el.closest('dialog')?.returnToDiscussion);break;
+case'struct-edit':startStructDraft();break;case'struct-continue':startStructDraft(id,ver,'continue');break;case'struct-reapply':startStructDraft(id,ver,'reapply');break;case'draft-add':case'draft-part':case'draft-remove':case'draft-move':editStructDraft(act,id,value);break;case'struct-compare':compareStructure(id,ver);break;case'struct-decide':decideStructure(id,ver,value);break;case'struct-focus':{const target=document.getElementById('part-'+id);if(target){target.scrollIntoView({behavior:'smooth',block:'center'});target.classList.add('flash');setTimeout(()=>target.classList.remove('flash'),1000)}break}case'new-table':editTable();break;case'table-full':showTable(id,ver);break;case'table-run':runTableDialog(id,ver);break;case'input-ref':{closeModal();choose(id,ver);break}case'nav':navigate(id);break;
+case'follow-space':{const record=selected;navigate(id,'overview');choose(record);break}case'new-item':newItem();break;case'new-space':newSpace();break;case'edit-space':editSpace();break;case'space-from-item':newSpace(true);break;case'select':choose(id,ver);break;case'close-detail':closeDetail();break;case'tab':tab=id;filter='';renderMain();break;case'view':{const s=space(current);if(s){s.view=id;save();renderMain()}break}case'link-item':linkItem();break;case'link-to-space':linkToSpace();break;case'new-relation':relation();break;case'propose':propose('propose');break;case'revise':propose('revise');break;case'compare':compare(id);break;case'decide':decide(id,value);break;case'save-sim':saveSim();break;case'close-modal':dismissDialog();break;case'export':exportData();break;case'import':$('importFile').click();break;case'about':about();break;case'unlink':{const s=space(current),i=item(selected);if(!s||!i)break;if(structureHead(s).parts.some(p=>p.members.includes(i.id))){toast('这条记录仍在当前采用的结构中。请先采用移除此记录位置的结构变更，再移出空间。');break}modal('移出当前空间',`<p>移出「${h(title(i.id))}」的引用？原记录、所有版本、关系及其他空间不受影响。</p>`,`<button type="button" data-act="close-modal">取消</button><button type="submit" class="danger">移出引用</button>`,async()=>{if(workspace.enabled){const next=await workspace.unreference(s.id,i.id);closeModal();selected=null;selectedVersion=null;detailOpen=false;setWorkspaceState(next);toast('已移出引用。');return}s.refs=s.refs.filter(r=>r.itemId!==i.id);event(`移出「${title(i.id)}」的空间引用，保留原件`,s.id);closeModal();selected=null;detailOpen=false;persistRender('已移出引用。')});break}}});
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('svg [data-act]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}))}});
-document.addEventListener('input',e=>{if(e.target.id==='search'){filter=e.target.value;const s=space(current),rs=getRefs(),list=tab==='research'?rs.filter(r=>['question','research','observation','activity','tool','dataset'].includes(item(r.itemId).kind)):rs;if(s?.view==='simulation'&&tab==='overview')return;$('recordArea').innerHTML=tab==='overview'&&s?.view==='network'?graph(list):cards(list,s?.view||'cards')}else if(e.target.id==='mpc'||e.target.id==='spend'){state.sim[e.target.id]=Number(e.target.value);updateSim();save()}});
-$('importFile').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(file.size>15*1024*1024)throw Error('文件过大。');const incoming=validate(JSON.parse(await file.text()));modal('导入本地备份',`<p>将用备份中的 ${incoming.spaces.length} 个空间和 ${incoming.items.length} 条记录替换当前本地内容。</p><div class="notice warn">请确认已导出需要保留的当前数据。此操作不是合并。</div>`,submitFoot('确认替换'),()=>{state=incoming;current=state.spaces[0]?.id||'all';tab=state.spaces.length?'structure':'overview';selected=null;selectedVersion=null;detailOpen=false;filter='';closeModal();persistRender('备份已导入。')})}catch(err){toast(err.message||'导入失败。')}});
+document.addEventListener('input',e=>{if(e.target.id==='search'){filter=e.target.value;const s=space(current),rs=getRefs(),list=tab==='research'?rs.filter(r=>['question','research','observation','activity','tool','dataset'].includes(item(r.itemId).kind)):rs;if(s?.view==='simulation'&&tab==='overview')return;$('recordArea').innerHTML=tab==='overview'&&s?.view==='network'?graph(list):cards(list,s?.view||'cards')}else if(e.target.id==='mpc'||e.target.id==='spend'){state.sim[e.target.id]=Number(e.target.value);updateSim();if(!workspace.enabled)save()}});
+$('dialog').addEventListener('cancel',e=>{e.preventDefault();dismissDialog()});
+$('importFile').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(file.size>15*1024*1024)throw Error('文件过大。');const incoming=JSON.parse(await file.text());if(workspace.enabled){await previewImport(incoming);return}validate(incoming);modal('导入本地备份',`<p>将用备份中的 ${incoming.spaces.length} 个空间和 ${incoming.items.length} 条记录替换当前本地内容。</p><div class="notice warn">请确认已导出需要保留的当前数据。此操作不是合并。</div>`,submitFoot('确认替换'),()=>{state=incoming;current=state.spaces[0]?.id||'all';tab=state.spaces.length?'structure':'overview';selected=null;selectedVersion=null;detailOpen=false;filter='';closeModal();persistRender('备份已导入。')})}catch(err){toast(err.message||'导入失败。')}});
 render();
+document.addEventListener('change', event=>{
+ if(event.target.id==='jump-to-turn'&&event.target.value){
+   const id=event.target.value;
+   person=basis='';renderMain();focusStep(id);
+   return;
+ }
+ if(event.target.id==='accounts'){
+   const r=accounts()[event.target.value];
+   if(r)openJourney(r.itemId,r.versionId);
+   return;
+ }
+ if(workspace.enabled&&(event.target.id==='mpc'||event.target.id==='spend')&&!workspace.busy&&!workspace.dirty)void save();
+});
+if(workspace.enabled){
+ workspace.read().then(setWorkspaceState).catch(error=>{
+  if(error.status===401)connectWorkspace();
+  else toast(error.message);
+ });
+ setInterval(async()=>{
+  if(!workspace.revision||workspace.busy||document.hidden)return;
+  try{
+   const result=await workspace.head();
+   const hasUpdate=result.revision!==workspace.revision;
+   if(hasUpdate!==newerRevision){newerRevision=hasUpdate;workspaceStatus()}
+  }catch{}
+ },4000);
+}else void save();
