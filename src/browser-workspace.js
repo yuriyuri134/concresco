@@ -46,6 +46,14 @@
   };
   app.preview = data => request('/migration/preview', { data });
   app.head = () => request('/revision');
+  app.reference = async (spaceId, itemId, versionId) => {
+    await request('/spaces/references', { revision: app.revision, data: { spaceId, itemId, versionId } });
+    return app.read();
+  };
+  app.unreference = async (spaceId, itemId) => {
+    await request('/spaces/unreference', { revision: app.revision, data: { spaceId, itemId } });
+    return app.read();
+  };
   app.import = async (revision, data) => {
     await request('/migration/import', { revision, data });
     return app.read();

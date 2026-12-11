@@ -31,6 +31,7 @@ export function connectWorkspace(env) {
     reviseRecord: (revision, data) => request('/records/revisions', { revision, data }),
     createSpace: (revision, data) => request('/spaces', { revision, data }),
     reference: (revision, data) => request('/spaces/references', { revision, data }),
+    unreference: (revision, data) => request('/spaces/unreference', { revision, data }),
     createRelation: (revision, data) => request('/relations', { revision, data }),
     runCalculation: (revision, data) => request('/calculations', { revision, data }),
     propose: (revision, data) => request('/contributions', { revision, data }),

@@ -14,6 +14,7 @@ const usage = `Concresco workspace
   revise FILE
   space FILE
   reference FILE
+  unreference FILE
   relate FILE
   calculate FILE
   propose FILE
@@ -57,7 +58,8 @@ async function main() {
   if (command === 'compare') return app.comparison(first);
   if (command === 'validate') return app.migration(await readJson(first));
   const operations = { import: app.import, create: app.createRecord, revise: app.reviseRecord, space: app.createSpace,
-    reference: app.reference, relate: app.createRelation, calculate: app.runCalculation, propose: app.propose, decide: app.decide };
+    reference: app.reference, unreference: app.unreference, relate: app.createRelation, calculate: app.runCalculation,
+    propose: app.propose, decide: app.decide };
   if (Object.hasOwn(operations, command)) {
     const data = await readJson(first);
     const { revision } = await app.snapshot();

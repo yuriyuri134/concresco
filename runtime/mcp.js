@@ -5,7 +5,7 @@ import * as z from 'zod/v4';
 import { allScopes } from './access.js';
 import {
   id, revision, recordInput, revisionInput, proposalInput, spaceInput,
-  referenceInput, relationInput, calculationInput, decisionInput
+  referenceInput, unreferenceInput, relationInput, calculationInput, decisionInput
 } from './workspace.js';
 import { WorkspaceError } from './store.js';
 import { connectWorkspace } from './client.js';
@@ -147,6 +147,8 @@ export function createMcpServer(app) {
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));
   tool('concresco_reference', 'Reference an exact record version from another space.',
     referenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reference(revision, data));
+  tool('concresco_unreference', 'Remove a record reference from a space after ensuring it is not in the adopted space structure.',
+    unreferenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.unreference(revision, data));
   tool('concresco_create_relation', 'Create an explicit typed relation between two distinct records.',
     relationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRelation(revision, data));
   tool('concresco_run_calculation', 'Run a bounded table calculation (summary or multiplier) on an exact input version.',

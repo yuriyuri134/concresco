@@ -66,6 +66,7 @@ function accessFacade(workspace, actor) {
     reviseRecord: (revision, data) => workspace.reviseRecord(actor, revision, data),
     createSpace: (revision, data) => workspace.createSpace(actor, revision, data),
     reference: (revision, data) => workspace.reference(actor, revision, data),
+    unreference: (revision, data) => workspace.unreference(actor, revision, data),
     createRelation: (revision, data) => workspace.createRelation(actor, revision, data),
     runCalculation: (revision, data) => workspace.runCalculation(actor, revision, data),
     propose: (revision, data) => workspace.propose(actor, revision, data),
@@ -97,6 +98,7 @@ async function api(workspace, actor, request, url) {
     if (path === '/records/revisions') return workspace.reviseRecord(actor, revision, data);
     if (path === '/spaces') return workspace.createSpace(actor, revision, data);
     if (path === '/spaces/references') return workspace.reference(actor, revision, data);
+    if (path === '/spaces/unreference') return workspace.unreference(actor, revision, data);
     if (path === '/relations') return workspace.createRelation(actor, revision, data);
     if (path === '/calculations') return workspace.runCalculation(actor, revision, data);
     if (path === '/contributions') return workspace.propose(actor, revision, data);

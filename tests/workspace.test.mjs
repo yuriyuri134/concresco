@@ -362,4 +362,119 @@ test('browserSave protects relations, structure proposals, structure head, and b
   rewriteDecided.spaces.find(s => s.id === 'concresco').structure.proposals
     .find(p => p.revisionId === newRevId).decidedBy = 'forged-actor';
   await assert.rejects(app.browserSave(owner, savedAdopted.revision, rewriteDecided), { code: 'history_rewrite' });
+
+  const revised = await app.reviseRecord(owner, savedAdopted.revision, {
+    itemId: 'product', parent: 'product-v1', title: 'Unproposed branch', body: 'Branch text'
+  });
+  const afterRevise = await app.snapshot(owner);
+
+  const changedRefNoProposal = structuredClone(afterRevise.state);
+  changedRefNoProposal.spaces.find(s => s.id === 'concresco').refs.find(r => r.itemId === 'product').versionId = revised.versionId;
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, changedRefNoProposal), { code: 'history_rewrite' });
+
+  const wrongItemAdopt = structuredClone(afterRevise.state);
+  wrongItemAdopt.proposals.find(p => p.id === 'p-example').status = 'adopted';
+  wrongItemAdopt.spaces.find(s => s.id === 'concresco').refs.find(r => r.itemId === 'product').versionId = revised.versionId;
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, wrongItemAdopt), { code: 'history_rewrite' });
+
+  const adoptWithoutRefUpdate = structuredClone(afterRevise.state);
+  adoptWithoutRefUpdate.proposals.find(p => p.id === 'p-example').status = 'adopted';
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, adoptWithoutRefUpdate), { code: 'history_rewrite' });
+
+  const silentUnlink = structuredClone(afterRevise.state);
+  const cs = silentUnlink.spaces.find(s => s.id === 'concresco');
+  cs.refs = cs.refs.filter(r => r.itemId !== 'gemini');
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, silentUnlink), { code: 'history_rewrite' });
+
+  const silentLink = structuredClone(afterRevise.state);
+  silentLink.spaces.find(s => s.id === 'concresco').refs.push({ itemId: 'transfer', versionId: 'transfer-v1' });
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, silentLink), { code: 'history_rewrite' });
+
+  const mutatedKind = structuredClone(afterRevise.state);
+  mutatedKind.items.find(i => i.id === 'product').kind = 'question';
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, mutatedKind), { code: 'history_rewrite' });
+
+  const mutatedCreatedAt = structuredClone(afterRevise.state);
+  mutatedCreatedAt.spaces.find(s => s.id === 'concresco').createdAt = '2026-01-01T00:00:00.000Z';
+  await assert.rejects(app.browserSave(owner, afterRevise.revision, mutatedCreatedAt), { code: 'history_rewrite' });
+
+  const validAdopt = structuredClone(afterRevise.state);
+  validAdopt.proposals.find(p => p.id === 'p-example').status = 'adopted';
+  validAdopt.spaces.find(s => s.id === 'concresco').refs.find(r => r.itemId === 'architecture').versionId = 'architecture-v2';
+  const savedValidAdopt = await app.browserSave(owner, afterRevise.revision, validAdopt);
+  assert.equal(savedValidAdopt.state.proposals.find(p => p.id === 'p-example').decidedBy, owner.id);
+  assert.equal(
+    savedValidAdopt.state.spaces.find(s => s.id === 'concresco').refs.find(r => r.itemId === 'architecture').versionId,
+    'architecture-v2'
+  );
+
+  const staleBaseProposal = await app.propose(owner, savedValidAdopt.revision, {
+    itemId: 'product', spaceId: 'concresco', base: 'product-v1',
+    title: 'Second branch', body: 'Candidate', reason: 'Test stale base on browserSave'
+  });
+  const prop2 = await app.propose(owner, staleBaseProposal.revision, {
+    itemId: 'product', spaceId: 'concresco', base: 'product-v1',
+    title: 'Competing proposal', body: 'Candidate 2', reason: 'Competing'
+  });
+  const afterFirstAdopt = await app.decide(owner, prop2.revision, { proposalId: staleBaseProposal.id, status: 'adopted' });
+  const beforeStale = await app.snapshot(owner);
+  const adoptStale = structuredClone(beforeStale.state);
+  adoptStale.proposals.find(p => p.id === prop2.id).status = 'adopted';
+  adoptStale.spaces.find(s => s.id === 'concresco').refs.find(r => r.itemId === 'product').versionId = prop2.versionId;
+  await assert.rejects(app.browserSave(owner, afterFirstAdopt.revision, adoptStale), { code: 'proposal_base_conflict' });
+});
+
+test('unreference enforces structure membership, permissions, and provenance across HTTP, CLI, and MCP', async t => {
+  const paths = await temporary(t);
+  const runtime = await service(t, paths);
+  const ownerToken = await createCredential(paths.access, 'unlink-owner', allScopes);
+  const readToken = await createCredential(paths.access, 'unlink-reader', ['read']);
+  const writeToken = await createCredential(paths.access, 'unlink-writer', ['read', 'write']);
+  const ownerApi = connectWorkspace({ CONCRESCO_URL: runtime.origin, CONCRESCO_TOKEN: ownerToken });
+  const cliPath = fileURLToPath(new URL('../runtime/cli.js', import.meta.url));
+  const seeded = await ownerApi.import(initialRevision, fixture());
+
+  await assert.rejects(
+    ownerApi.unreference(seeded.revision, { spaceId: 'concresco', itemId: 'product' }),
+    { code: 'reference_in_structure' }
+  );
+
+  const linked = await ownerApi.reference(seeded.revision, { spaceId: 'concresco', itemId: 'transfer', versionId: 'transfer-v1' });
+  const readClient = new Client({ name: 'unlink-read', version: '1' });
+  t.after(() => readClient.close());
+  await readClient.connect(new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
+    requestInit: { headers: { Authorization: 'Bearer ' + readToken } }
+  }));
+  const deniedUnlink = await readClient.callTool({
+    name: 'concresco_unreference', arguments: { revision: linked.revision, spaceId: 'concresco', itemId: 'transfer' }
+  });
+  assert.equal(deniedUnlink.isError, true);
+  assert.equal(JSON.parse(deniedUnlink.content[0].text).code, 'forbidden');
+
+  const writeClient = new Client({ name: 'unlink-write', version: '1' });
+  t.after(() => writeClient.close());
+  await writeClient.connect(new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
+    requestInit: { headers: { Authorization: 'Bearer ' + writeToken } }
+  }));
+  const unlinked = await writeClient.callTool({
+    name: 'concresco_unreference', arguments: { revision: linked.revision, spaceId: 'concresco', itemId: 'transfer' }
+  });
+  assert.equal(unlinked.isError, undefined);
+  const after = await ownerApi.snapshot();
+  assert.equal(after.state.spaces.find(s => s.id === 'concresco').refs.some(r => r.itemId === 'transfer'), false);
+  assert.equal(after.state.items.some(i => i.id === 'transfer'), true);
+  assert.equal(after.state.events[0].author, 'unlink-writer');
+  assert.match(after.state.events[0].text, /移出「.*」的空间引用/);
+
+  const reLinked = await ownerApi.reference(after.revision, { spaceId: 'concresco', itemId: 'transfer', versionId: 'transfer-v1' });
+  const scratch = await mkdtemp(join(tmpdir(), 'concresco-unlink-cli-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const payloadFile = join(scratch, 'unlink.json');
+  await writeFile(payloadFile, JSON.stringify({ spaceId: 'concresco', itemId: 'transfer' }));
+  await exec(process.execPath, [cliPath, 'unreference', payloadFile], {
+    env: { ...process.env, CONCRESCO_URL: runtime.origin, CONCRESCO_TOKEN: ownerToken }
+  });
+  const afterCli = await ownerApi.snapshot();
+  assert.notEqual(afterCli.revision, reLinked.revision);
+  assert.equal(afterCli.state.spaces.find(s => s.id === 'concresco').refs.some(r => r.itemId === 'transfer'), false);
 });

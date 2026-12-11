@@ -25,6 +25,7 @@ export const proposalInput = z.object({
 }).strict();
 export const spaceInput = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(5000) }).strict();
 export const referenceInput = z.object({ spaceId: id, itemId: id, versionId: id }).strict();
+export const unreferenceInput = z.object({ spaceId: id, itemId: id }).strict();
 export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50) }).strict();
 export const calculationInput = z.object({
   itemId: id, versionId: id, operation: z.enum(['summary', 'multiplier']),
@@ -81,18 +82,35 @@ function synchronizeEvents(current, next, actor) {
 }
 
 function preserveLineage(current, next, actor) {
-  for (const [key, versions] of [['items', entry => entry.versions], ['spaces', entry => entry.structure.revisions]]) {
-    const previous = new Map(current[key].map(entry => [entry.id, entry]));
-    const updated = new Map(next[key].map(entry => [entry.id, entry]));
+  const priorItems = new Map(current.items.map(entry => [entry.id, entry]));
+  const nextItems = new Map(next.items.map(entry => [entry.id, entry]));
+  const priorSpaces = new Map(current.spaces.map(entry => [entry.id, entry]));
+  const nextSpaces = new Map(next.spaces.map(entry => [entry.id, entry]));
+  for (const [key, versions, checkMeta] of [
+    ['items', entry => entry.versions, (prior, replacement) => {
+      if (replacement.kind !== prior.kind) {
+        throw new WorkspaceError(422, 'history_rewrite', 'Existing record kind is immutable.');
+      }
+    }],
+    ['spaces', entry => entry.structure.revisions, (prior, replacement) => {
+      if (replacement.createdAt !== prior.createdAt) {
+        throw new WorkspaceError(422, 'history_rewrite', 'Existing space creation timestamp is immutable.');
+      }
+    }]
+  ]) {
+    const previous = key === 'items' ? priorItems : priorSpaces;
+    const updated = key === 'items' ? nextItems : nextSpaces;
     for (const entry of previous.values()) {
       const replacement = updated.get(entry.id);
       const original = versions(entry);
       if (!replacement || !same(versions(replacement).slice(0, original.length), original)) {
         throw new WorkspaceError(422, 'history_rewrite', 'Existing artifacts and version history must be retained.');
       }
+      checkMeta(entry, replacement);
     }
     for (const entry of next[key]) {
       const prior = previous.get(entry.id);
+      if (!prior && key === 'spaces') entry.createdAt = isoNow();
       const start = prior ? versions(prior).length : 0;
       for (const version of versions(entry).slice(start)) {
         version.author = actor.id;
@@ -107,7 +125,6 @@ function preserveLineage(current, next, actor) {
       throw new WorkspaceError(422, 'history_rewrite', 'Existing relation history must be retained.');
     }
   }
-  const priorSpaces = new Map(current.spaces.map(s => [s.id, s]));
   for (const space of next.spaces) {
     const priorSpace = priorSpaces.get(space.id);
     const priorStructProposals = new Map((priorSpace?.structure.proposals ?? []).map(p => [p.revisionId, p]));
@@ -147,6 +164,7 @@ function preserveLineage(current, next, actor) {
     }
   }
   const priorProposals = new Map(current.proposals.map(p => [p.id, p]));
+  const adoptedRefTransitions = new Map();
   for (const proposal of next.proposals) {
     if (!priorProposals.has(proposal.id)) {
       if (proposal.status !== 'open' || proposal.decidedAt !== undefined || proposal.decidedBy !== undefined) {
@@ -154,6 +172,10 @@ function preserveLineage(current, next, actor) {
       }
       if (proposal.source !== undefined) {
         throw new WorkspaceError(422, 'invalid_publication', 'Verified external sources can only be created by the server import endpoint.');
+      }
+      const targetSpace = priorSpaces.get(proposal.spaceId) ?? nextSpaces.get(proposal.spaceId);
+      if (!targetSpace?.refs.some(ref => ref.itemId === proposal.itemId && ref.versionId === proposal.base)) {
+        throw new WorkspaceError(409, 'proposal_base_conflict', 'The space has adopted a different version.');
       }
       proposal.author = actor.id;
       proposal.at = isoNow();
@@ -168,6 +190,25 @@ function preserveLineage(current, next, actor) {
         if (oldStatus !== 'open' || !['adopted', 'kept'].includes(status)) {
           throw new WorkspaceError(422, 'history_rewrite', 'Invalid contribution transition.');
         }
+        if (status === 'adopted') {
+          const priorSpace = priorSpaces.get(proposal.spaceId);
+          const nextSpace = nextSpaces.get(proposal.spaceId);
+          const priorRef = priorSpace?.refs.find(ref => ref.itemId === proposal.itemId);
+          if (!priorRef || priorRef.versionId !== proposal.base) {
+            throw new WorkspaceError(409, 'proposal_base_conflict', 'The contribution needs a new base.');
+          }
+          const nextRef = nextSpace?.refs.find(ref => ref.itemId === proposal.itemId);
+          if (!nextRef || nextRef.versionId !== proposal.next) {
+            throw new WorkspaceError(422, 'history_rewrite',
+              'Adopting a contribution must update the space reference to the proposed version.');
+          }
+          const key = proposal.spaceId + '\0' + proposal.itemId;
+          if (adoptedRefTransitions.has(key)) {
+            throw new WorkspaceError(409, 'proposal_base_conflict',
+              'Only one contribution per record and space can be adopted at a time.');
+          }
+          adoptedRefTransitions.set(key, { base: proposal.base, next: proposal.next });
+        }
         proposal.decidedAt = isoNow();
         proposal.decidedBy = actor.id;
       }
@@ -176,6 +217,39 @@ function preserveLineage(current, next, actor) {
   }
   if (priorProposals.size) {
     throw new WorkspaceError(422, 'history_rewrite', 'Existing contributions must be retained.');
+  }
+  for (const space of next.spaces) {
+    const priorSpace = priorSpaces.get(space.id);
+    if (!priorSpace) continue;
+    const priorRefs = new Map(priorSpace.refs.map(ref => [ref.itemId, ref.versionId]));
+    const nextRefs = new Map(space.refs.map(ref => [ref.itemId, ref.versionId]));
+    for (const [itemId, priorVersionId] of priorRefs) {
+      if (!nextRefs.has(itemId)) {
+        throw new WorkspaceError(422, 'history_rewrite',
+          'Removing a space reference requires the explicit unreference operation.');
+      }
+      const nextVersionId = nextRefs.get(itemId);
+      if (nextVersionId !== priorVersionId) {
+        const transition = adoptedRefTransitions.get(space.id + '\0' + itemId);
+        if (!transition || transition.base !== priorVersionId || transition.next !== nextVersionId) {
+          throw new WorkspaceError(422, 'history_rewrite',
+            'Adopted record version can only change by adopting an open contribution on the current base.');
+        }
+      }
+    }
+    for (const [itemId, nextVersionId] of nextRefs) {
+      if (!priorRefs.has(itemId)) {
+        if (priorItems.has(itemId)) {
+          throw new WorkspaceError(422, 'history_rewrite',
+            'Linking an existing record into an existing space requires the explicit reference operation.');
+        }
+        const createdItem = nextItems.get(itemId);
+        if (nextVersionId !== createdItem?.versions[0]?.id) {
+          throw new WorkspaceError(422, 'history_rewrite',
+            'New record references must point to the initial version.');
+        }
+      }
+    }
   }
 }
 
@@ -336,6 +410,24 @@ export function createWorkspace(store, { publications } = {}) {
         }
         space.refs.push({ itemId: input.itemId, versionId: input.versionId });
         appendEvent(state, actor, '引用「' + version.title + '」', space.id);
+        return { state, result: input };
+      });
+    },
+    async unreference(actor, base, data) {
+      return write(actor, 'write', base, 'space.unreference', state => {
+        const input = parse(unreferenceInput, data);
+        const space = find(state.spaces, input.spaceId);
+        const item = find(state.items, input.itemId);
+        const existing = space.refs.find(ref => ref.itemId === input.itemId);
+        if (!existing) throw new WorkspaceError(404, 'not_found', 'The space does not reference that record.');
+        const head = space.structure.revisions.find(r => r.id === space.structure.head);
+        if (head?.parts.some(p => p.members.includes(input.itemId))) {
+          throw new WorkspaceError(409, 'reference_in_structure',
+            'Remove the record from the space structure before unlinking it.');
+        }
+        space.refs = space.refs.filter(ref => ref.itemId !== input.itemId);
+        const version = item.versions.find(v => v.id === existing.versionId) ?? item.versions[0];
+        appendEvent(state, actor, '移出「' + version.title + '」的空间引用，保留原件', space.id);
         return { state, result: input };
       });
     },

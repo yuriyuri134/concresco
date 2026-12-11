@@ -162,5 +162,19 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     assert.equal(lastStructProposal.status, 'adopted');
     assert.equal(lastStructProposal.decidedBy, 'browser-owner');
     assert.equal(concrescoSpace.structure.head, lastStructProposal.revisionId);
+
+    await page.getByRole('button', { name: '引用记录' }).click();
+    await page.getByLabel('记录及版本').selectOption('transfer|transfer-v1');
+    await page.getByRole('button', { name: '引用', exact: true }).click();
+    await page.getByRole('status').getByText('已引用原记录。').waitFor();
+    const afterLink = await ownerApi.snapshot();
+    assert.equal(afterLink.state.spaces.find(s => s.id === 'concresco').refs.some(r => r.itemId === 'transfer'), true);
+
+    await page.getByRole('button', { name: '移出当前空间（不删除记录）' }).click();
+    await page.getByRole('button', { name: '移出引用' }).click();
+    await page.getByRole('status').getByText('已移出引用。').waitFor();
+    const afterUnlink = await ownerApi.snapshot();
+    assert.equal(afterUnlink.state.spaces.find(s => s.id === 'concresco').refs.some(r => r.itemId === 'transfer'), false);
+    assert.equal(afterUnlink.state.items.some(i => i.id === 'transfer'), true);
     assert.deepEqual(errors, []);
   });
