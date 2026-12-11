@@ -274,3 +274,64 @@ test('home surfaces sibling proposals, pinned replies and independent synthesis 
     await page.locator('dialog .diff-line').filter({hasText:'综合两项设想'}).first().waitFor();
     assert.deepEqual(errors,[]);
   });
+
+import {accountInput} from './journey.mjs';
+
+test('read an account, follow an exact source, challenge a step and revisit it', {timeout:40000},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'concresco-journey-'));
+  const access=join(root,'access');
+  const running=await startServer({directory:join(root,'data'),access,port:0});
+  t.after(async()=>{
+    await new Promise(resolve=>{running.server.close(resolve);running.server.closeAllConnections()});
+    await rm(root,{recursive:true,force:true});
+  });
+  const token=await createCredential(access,'reader',allScopes);
+  const api=connectWorkspace({CONCRESCO_URL:running.origin,CONCRESCO_TOKEN:token});
+  const {revision}=await api.import(initialRevision,globalThis.ConcrescoDomain.seed());
+  const result=await api.propose(revision,accountInput);
+  await api.propose(result.revision,{...accountInput,title:'另一份解释'});
+  const browser=await chromium.launch({channel:process.env.CONCRESCO_BROWSER_CHANNEL||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const click=name=>page.getByRole('button',{name,exact:true}).click();
+  await page.goto(running.origin);
+  await page.getByLabel('工作区凭据').fill(token);
+  await click('连接');
+  await click('阅读 2 个转折 →');
+  await page.getByLabel('切换叙述').selectOption('1');
+  await click('乙');
+  assert.equal(await page.locator('.turn').count(),1);
+  await page.locator('.turn-links button').first().click();
+  await click('查看依据 · 2');
+  assert.equal(await page.locator('.sources img').count(),0);
+  await page.locator('.sources button').first().click();
+  assert.match(await page.locator('#detail .title').textContent(),/候选变体/);
+  await page.locator('.trail-links button').filter({hasText:'从研究到实践'}).click();
+  await page.setViewportSize({width:390,height:844});
+  await page.getByLabel('跳到转折').selectOption('trial');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'turn-trial');
+  await click('返回工作区');
+  await page.getByRole('button',{name:/继续阅读转折/}).click();
+  await click('影响待验证');
+  await click('回应这个转折');
+  await page.getByLabel('你的回应').fill('抽样有偏差');
+  await click('保存回应');
+  await page.locator('.turn .reply').waitFor();
+  const snap=await api.snapshot();
+  assert.deepEqual(snap.state.items.at(-1).versions[0].replyTo,{
+    itemId:'product',versionId:result.versionId,stepId:'trial',stance:'回应'
+  });
+  await click('返回工作区');
+  await page.locator('main .reply [data-act="citation"]').first().click();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'turn-trial');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+    document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1),true);
+  await click('审阅这份提议');
+  await page.locator('dialog .diff-line').filter({hasText:'提出分层抽样'}).waitFor();
+  await click('阅读发展脉络 →');
+  assert.equal(await page.locator('h1').textContent(),'从研究到实践');
+  assert.deepEqual(errors,[]);
+});

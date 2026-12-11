@@ -18,13 +18,32 @@ export const recordInput = z.object({
   kind: z.enum(Object.keys(kinds)), title, body, spaceId: id.optional(), payload: z.unknown().optional(),
   replyTo: z.object({
     itemId: id, versionId: id, stance: z.string().trim().min(1).max(50),
-    quote: body.optional(), start: z.number().int().nonnegative().optional()
+    stepId:id.optional(), quote: body.optional(), start: z.number().int().nonnegative().optional()
   }).strict().optional()
 }).strict();
 export const revisionInput = z.object({
   itemId: id, parent: id, title, body, note: reason.optional(), payload: z.unknown().optional()
 }).strict();
+
+const description=z.string().min(1).max(1000);
+const journeyInput=z.object({
+  now:z.string().min(1).max(800),open:z.string().min(1).max(500),note:description.optional(),
+  steps:z.array(z.object({
+    id,when:id,title:id,before:description,insight:description,after:description,
+    basis:z.enum(['documented','inferred','open']).describe('Evidence for influence: explicit link, interpretation or unresolved.'),
+    parents:z.array(id).max(12).describe('IDs of earlier steps in this account that influenced this step.'),
+    people:z.array(z.object({name:z.string().min(1).max(80),action:z.string().min(1).max(500)}).strict()).min(1).max(12),
+    sources:z.array(z.union([
+      z.object({kind:z.literal('record'),label:id,itemId:id,versionId:id}).strict(),
+      z.object({kind:z.enum(['excerpt','commit','observation']),label:id,
+        locator:z.string().min(1).max(500).describe('Line range, hex commit ID or observation context'),
+        text:z.string().min(1).max(2000)}).strict()
+    ])).min(1).max(12)
+  }).strict()).min(1).max(80)
+}).strict();
+
 export const proposalInput = z.object({
+  journey:journeyInput.optional(),
   itemId: id, spaceId: id, base: id, title, body, reason, payload: z.unknown().optional(),
   citations: z.array(z.object({
     versionId: id, stance: z.string().trim().min(1).max(50), quote: z.string().min(1).max(2000).optional()
@@ -293,7 +312,7 @@ function addProposal(state, actor, input, source) {
   const at = isoNow();
   item.versions.push({
     id: versionId, parent: input.base, title: input.title, body: input.body, payload: input.payload,
-    note: input.reason, author: actor.id, at
+    ...(input.journey && { journey: input.journey }), note: input.reason, author: actor.id, at
   });
   state.proposals.push({
     id: proposalId, base: input.base, next: versionId, itemId: item.id, spaceId: space.id,
@@ -351,7 +370,7 @@ export function createWorkspace(store, { publications } = {}) {
       const { state, revision } = await store.read();
       const records = state.items.flatMap(item => {
         const version = [...item.versions].reverse().find(version => {
-          const text = [item.id, item.kind, version.title, version.body].join('\n').toLocaleLowerCase();
+          const text = [item.id, item.kind, version.title, version.body, version.journey && JSON.stringify(version.journey)].join('\n').toLocaleLowerCase();
           return terms.every(term => text.includes(term));
         });
         return version ? [{ id: item.id, kind: item.kind, versionId: version.id, title: version.title }] : [];
@@ -496,7 +515,7 @@ export function createWorkspace(store, { publications } = {}) {
       const { state } = await store.read();
       const proposal = find(state.proposals, parse(id, proposalId));
       const candidate = find(find(state.items, proposal.itemId).versions, proposal.next);
-      if (candidate.payload) throw new WorkspaceError(422, 'unsupported_publication', 'The publication bridge currently accepts text proposals.');
+      if (candidate.payload || candidate.journey) throw new WorkspaceError(422, 'unsupported_publication', 'The publication bridge currently accepts text proposals.');
       try {
         return validatePublication({
           format: 'concresco-contribution-v1', itemId: proposal.itemId, spaceId: proposal.spaceId, base: proposal.base,
@@ -538,7 +557,7 @@ export function createWorkspace(store, { publications } = {}) {
             proposal.base !== artifact.base || proposal.reason !== artifact.reason) return false;
         const item = state.items.find(entry => entry.id === proposal.itemId);
         const candidate = item?.versions.find(version => version.id === proposal.next);
-        if (!candidate || candidate.payload) return false;
+        if (!candidate || candidate.payload || candidate.journey) return false;
         return candidate.title === artifact.title && candidate.body === artifact.body;
       });
       if (!matchesWorkspace) {

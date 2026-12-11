@@ -122,16 +122,32 @@ export function createMcpServer(app) {
           openProposals: state.proposals.filter(p => p.spaceId === id && p.status === 'open').length })),
         pending: state.proposals.filter(p => p.status === 'open').reverse().slice(0, 25)
           .map(({id, spaceId, itemId, base, next, author}) => ({id, spaceId, itemId, base, next, author})),
+        journeyCount: globalThis.ConcrescoDomain.journeys(state).length,
         records: state.items.length,
         openProposals: state.proposals.filter(p => p.status === 'open').length
       };
     });
+
+  tool('concresco_list_journeys','Discover authored development accounts, including alternatives. Read the exact version via concresco_read_record. Use sourceItemId for backlinks.',
+    { itemId:id.optional(),sourceItemId:id.optional(),offset:z.number().int().nonnegative().optional() },true,
+    async ({itemId,sourceItemId,offset=0})=>{
+      const {revision,state}=await app.snapshot();
+      const rows=globalThis.ConcrescoDomain.journeys(state).filter(row=>{
+        if(itemId&&row.itemId!==itemId)return false;
+        if(!sourceItemId)return true;
+        const record=state.items.find(i=>i.id===row.itemId);
+        const {steps}=record.versions.find(v=>v.id===row.versionId).journey;
+        return steps.some(step=>step.sources.some(s=>s.kind==='record'&&s.itemId===sourceItemId));
+      });
+      return {revision,total:rows.length,journeys:rows.slice(offset,offset+25)};
+    });
+
   tool('concresco_workspace_history', 'Read recent workspace provenance events and the latest operation.',
     { limit: z.number().int().min(1).max(200).optional() }, true, async ({ limit }) => {
       const { revision, operation, state } = await app.snapshot();
       return { revision, operation, totalEvents: state.events.length, events: state.events.slice(0, limit ?? 50) };
     });
-  tool('concresco_search', 'Search record titles and bodies. Returns up to fifty matching records.',
+  tool('concresco_search', 'Search record titles, bodies and development accounts. Returns up to fifty matching records.',
     { query: id.optional() }, true, ({ query }) => app.search(query));
   tool('concresco_read_record', 'Read a record and its immutable versions.',
     { id }, true, ({ id }) => app.record(id));
@@ -153,14 +169,14 @@ export function createMcpServer(app) {
       });
       return { revision, total: replies.length, replies: replies.slice(offset, offset + 50).map(i => {
         const { id: versionId, author, at, replyTo } = i.versions[0];
-        return { itemId: i.id, versionId, author, at, stance: replyTo.stance, targetVersionId: replyTo.versionId };
+        return { itemId: i.id, versionId, author, at, stance: replyTo.stance, stepId:replyTo.stepId, targetVersionId: replyTo.versionId };
       }) };
     });
-  tool('concresco_create_record', 'Create a record (write scope). Optional replyTo pins a response to an exact version. Supply both quote and start (UTF-16 offset in LF-normalized body), or omit both for a whole version.',
+  tool('concresco_create_record', 'Create a record (write scope). Optional replyTo pins a response to an exact version. Supply both quote and start (UTF-16 offset in LF-normalized body), or stepId for a journey step, or omit all for a whole version.',
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
     revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
-  tool('concresco_propose', 'Propose a candidate without adopting it. Optional citations reference earlier versions of this record. Include versionId, stance and optionally a unique exact quote from the LF-normalized body.',
+  tool('concresco_propose', 'Propose a candidate without adopting it. Optional journey describes development with evidence for influence, separate from adoption. Supply a full account, keeping step IDs stable. Optional citations reference earlier versions of this record. Include versionId, stance and optionally a unique exact quote from the LF-normalized body.',
     proposalInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.propose(revision, data));
   tool('concresco_create_space', 'Create an independent space with initial structure.',
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));

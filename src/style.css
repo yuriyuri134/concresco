@@ -99,3 +99,61 @@ button.brand{padding:0;border:0}
 }
 .discussion-links{display:grid;gap:6px;margin:12px 0;font-size:13px}
 .discussion-links .notice{margin:0;font-size:13px}
+
+/* Development accounts */
+.journey,.journey-intro,.turn-index,.trail-links,.journey-help{overflow-wrap:anywhere}
+.journey-intro{background:linear-gradient(115deg,#e1eee4,#f2f6eb);border:1px solid #cfdfd1;border-radius:15px;margin:18px 0;padding:20px 23px;color:#233e30}
+.journey-intro h2{font-size:22px;line-height:1.45}
+.journey-intro p{font-size:15px;line-height:1.8;margin:9px 0 16px}
+.journey-intro .actions span{font-size:12px;color:#435f4e}
+.journey .toolbar,.journey .eyebrow{margin-bottom:0}
+.journey h1{font-size:clamp(23px,2.2vw,32px);line-height:1.4;margin:10px 0}
+.journey .lead{font-size:16px;line-height:1.85;margin:16px 0}
+.journey .ask{border-left:3px solid #c39c60;background:#faf5e9;color:#684c25;padding:10px 14px;margin-bottom:10px}
+.journey summary,.journey-help summary{color:var(--accent);font-weight:600;cursor:pointer;font-size:13px}
+.journey details,.journey-help{margin:10px 0 18px}
+.journey button,.trail-links button,.turn-index button{white-space:normal;overflow-wrap:anywhere}
+.journey #accounts,.journey #jump-to-turn{width:100%;margin:8px 0;border-radius:7px;padding:7px 10px;background:white;border:1px solid var(--line)}
+.filters{margin:20px 0 24px;border-top:1px solid #d7dfd9;padding-top:14px}
+.filters .actions+.actions{margin-top:8px}
+.filters button{border-radius:16px;padding:5px 11px;font-size:13px}
+.filters [aria-pressed=true],.turn-n{background:var(--accent);color:#fff;border-color:var(--accent)}
+.turn{position:relative;border:1px solid #dce4de;border-radius:12px;background:white;padding:20px 22px;margin:0 0 20px 42px;scroll-margin-top:90px;box-shadow:var(--shadow)}
+.turn:focus{outline:2px solid #89ad97;outline-offset:2px}
+.turn:before{position:absolute;content:"";width:2px;background:#cbdacc;left:-28px;top:24px;height:calc(100% + 22px)}
+.turn:last-of-type:before{display:none}
+.turn-n{font-size:12px;position:absolute;top:19px;left:-43px;width:32px;text-align:center;line-height:32px;border-radius:50%;font-variant-numeric:tabular-nums}
+.turn h2{font-size:20px;line-height:1.45;margin:10px 0 6px}
+.turn p{margin:6px 0;line-height:1.8}
+.before{color:#59635e}
+.turn .insight{font-weight:600;font-size:15px;margin:10px 0}
+.actor b{color:var(--accent);margin-right:5px}
+.turn .result{padding:10px 12px;background:#eef5ef;border-radius:7px;margin:14px 0;color:#214933}
+.result strong,.ask strong{margin-right:10px}
+.basis{font-size:12px;padding:2px 8px;border-radius:12px;background:#e8f2eb;color:#275e41}
+.basis.inferred{background:#fbf0da;color:#785420}
+.basis.open{background:#ecedf7;color:#505482}
+.sources{margin:12px 0;padding:1px 14px 8px;background:#f7f8f6;border-radius:8px}
+.sources section{padding:12px 0;border-bottom:1px solid var(--line)}
+.sources small{font-family:Consolas,monospace;color:#56615a}
+.sources blockquote{margin:8px 0;border-left:2px solid #b0c9b6;padding-left:12px;white-space:pre-wrap}
+.turn-links{margin-top:9px;font-size:12px;color:#5b695f}
+.turn-links .textlink{font-size:12px;margin-left:5px}
+.turn-index{margin:14px 0}
+.turn-index button{display:flex;width:100%;text-align:left;align-items:baseline;gap:10px;padding:10px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;font-size:13px}
+.turn-index button:hover{background:var(--soft)}
+.turn-index span{font-size:11px;font-weight:600;color:#48775b}
+.trail-links{margin:15px 0;padding:12px;background:#eef5ef;border-radius:8px}
+.trail-links button{display:block;text-align:left;margin-top:5px}
+@media(max-width:650px){
+ .journey-intro,.turn{padding:15px}
+ .journey-intro h2,.turn h2{font-size:18px}
+ .turn{margin-left:0}
+ .turn:before{display:none}
+ .turn-n{position:static;float:left;line-height:25px;width:25px;margin-right:7px}
+ .filters button{padding:4px 8px}
+ .journey .lead{font-size:15px}
+}
+.turn-index [aria-current=true]{background:var(--soft);font-weight:600}
+.journey-intro .eyebrow{text-transform:none;letter-spacing:.08em}
+@media(min-width:921px){#jump-to-turn{display:none}}

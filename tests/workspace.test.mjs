@@ -541,3 +541,43 @@ test('a proposer can find a shared discussion and cite an earlier candidate with
   assert.deepEqual((await api.comparison(result.id)).proposal.citations,[cite]);
   assert.deepEqual((await api.snapshot()).state.spaces.map(s=>s.refs),seed.spaces.map(s=>s.refs));
 });
+
+import {accountInput} from './journey.mjs';
+
+test('MCP journey provenance, branching, pinned sources and scope',async t=>{
+  const paths=await temporary(t),running=await service(t,paths);
+  const token=await createCredential(paths.access,'owner',allScopes);
+  const api=connectWorkspace({CONCRESCO_URL:running.origin,CONCRESCO_TOKEN:token});
+  const agent=await createCredential(paths.access,'reviewer',['read','propose']);
+  const client=new Client({name:'reviewer',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp',running.origin),{
+    requestInit:{headers:{Authorization:'Bearer '+agent}}
+  }));
+  const call=(name,args={})=>client.callTool({name:'concresco_'+name,arguments:args});
+  const {revision}=await api.import(initialRevision,fixture());
+  const [a,b]=accountInput.journey.steps;
+  for(const steps of [[b,a],[a,a],[{...a,sources:[]}],[{...a,basis:'true'}],
+    [{...a,sources:[{...a.sources[1],versionId:'product-v1'}]}],[a,{...b,parents:['origin','origin']}]]){
+    const bad={...accountInput,journey:{...accountInput.journey,steps}};
+    await assert.rejects(api.propose(revision,bad),{status:422});
+    const state=fixture();
+    state.items[0].versions[0].journey=bad.journey;
+    assert.throws(()=>globalThis.ConcrescoDomain.validate(state));
+  }
+  const proposed=(await call('propose',{revision,...accountInput})).structuredContent;
+  const result=await api.comparison(proposed.id);
+  assert.deepEqual(result.candidate.journey,accountInput.journey);
+  assert.equal(result.adoptedVersion,'product-v1');
+  assert.equal(result.candidate.author,'reviewer');
+  assert.equal((await api.search('分层抽样')).records[0].versionId,proposed.versionId);
+  await assert.rejects(api.publicArtifact(proposed.id),{code:'unsupported_publication'});
+  const target={itemId:'product',versionId:proposed.versionId,stance:'质疑'};
+  await assert.rejects(api.createRecord(proposed.revision,{...mainRecord,replyTo:{...target,stepId:'unknown'}}),{status:422});
+  const other=await api.propose(proposed.revision,{...accountInput,title:'另一种解释'});
+  await api.decide(other.revision,{proposalId:proposed.id,status:'adopted'});
+  const data=(await call('list_journeys',{sourceItemId:'architecture'})).structuredContent;
+  assert.equal(data.total,2);
+  assert.deepEqual(data.journeys.map(r=>r.adoptedIn),[[],['concresco']]);
+  assert.equal((await call('workspace_overview')).structuredContent.journeyCount,2);
+});

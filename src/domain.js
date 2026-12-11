@@ -27,6 +27,56 @@ function seed(){
  for(const sp of s.spaces)sp.structure=initialStructure(sp,true);
  return s;
 }
+
+// Reading order is authored. Only explicit links assert a connection.
+function validateJourney(j, lookup, owner, version) {
+  const check=ok=>{if(!ok)throw Error('发展脉络无效。请检查转折、来源版本和接续顺序。')};
+  const str=(value,max=200)=>check(typeof value==='string'&&value.trim()&&value.length<=max);
+  const list=(values,min,max)=>check(Array.isArray(values)&&values.length>=min&&values.length<=max);
+  const shape=(obj,keys)=>check(obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k)));
+  shape(j,['now','open','note','steps']);
+  str(j.now,800);str(j.open,500);if(j.note!==undefined)str(j.note,1000);
+  list(j.steps,1,80);
+  const seen=new Set();
+  for(const step of j.steps){
+    shape(step,['id','when','title','before','insight','after','people','basis','parents','sources']);
+    for(const key of ['id','when','title'])str(step[key]);
+    for(const key of ['before','insight','after'])str(step[key],1000);
+    check(!seen.has(step.id)&&['documented','inferred','open'].includes(step.basis));
+    list(step.parents,0,12);
+    check(new Set(step.parents).size===step.parents.length&&step.parents.every(id=>seen.has(id)));
+    list(step.people,1,12);
+    for(const p of step.people){shape(p,['name','action']);str(p.name,80);str(p.action,500)}
+    list(step.sources,1,12);
+    for(const s of step.sources){
+      str(s?.label);
+      if(s.kind==='record'){
+        shape(s,['kind','label','itemId','versionId']);str(s.itemId);str(s.versionId);
+        const target=lookup(s.itemId)?.versions.find(v=>v.id===s.versionId);
+        check(target&&(s.itemId!==owner.id||owner.versions.indexOf(target)<owner.versions.indexOf(version)));
+      }else{
+        shape(s,['kind','label','locator','text']);
+        check(['excerpt','commit','observation'].includes(s.kind));
+        str(s.locator,500);str(s.text,2000);
+        if(s.kind==='commit')check(/^[0-9a-f]{7,64}$/i.test(s.locator));
+      }
+    }
+    seen.add(step.id);
+  }
+}
+
+// Keep each account tied to its own version. A proposal decision and current use can diverge.
+function journeys(state){
+  const rows=[];
+  for(const i of state.items)for(const v of i.versions)if(v.journey){
+    const p=state.proposals.find(p=>p.itemId===i.id&&p.next===v.id);
+    const adoptedIn=state.spaces.filter(s=>s.refs.some(r=>r.itemId===i.id&&r.versionId===v.id)).map(s=>s.id);
+    rows.push({itemId:i.id,versionId:v.id,title:v.title,author:v.author,proposalId:p?.id,
+      spaceId:p?.spaceId,status:p?.status,adoptedIn,steps:v.journey.steps.length});
+  }
+  return rows.reverse();
+}
+
 function validate(x){
  if(!x||!['concresco-local-v1','concresco-local-v2','concresco-local-v3'].includes(x.format)||!Array.isArray(x.items)||!Array.isArray(x.spaces)||!Array.isArray(x.proposals)||!Array.isArray(x.relations)||!Array.isArray(x.events))throw Error('不是受支持的 Concresco v0.1–v0.3 数据文件。');
  if(x.items.length>2000||x.spaces.length>500||x.events.length>30000||x.proposals.length>5000||x.relations.length>10000)throw Error('文件超出原型的数据规模限制。');
@@ -36,10 +86,19 @@ function validate(x){
 
  // A response is an independent record. Its original citation never follows an adoption pointer.
  for(const i of x.items) for(const v of i.versions) {
+   if(v.journey!==undefined){
+     if(v.payload!==undefined)throw Error('请在独立文字记录中撰写发展脉络。');
+     validateJourney(v.journey,it,i,v);
+   }
    const a=v.replyTo;
    if(a===undefined)continue;
    if(!a||v!==i.versions[0]||!strings(a.itemId,a.versionId,a.stance)||!a.stance.trim()||
       a.stance.length>50||a.itemId===i.id||!ver(a.itemId,a.versionId))throw Error('回应目标或版本无效。');
+   if(a.stepId!==undefined){
+     const target=it(a.itemId).versions.find(b=>b.id===a.versionId);
+     if(!strings(a.stepId)||a.quote!==undefined||a.start!==undefined||!target.journey?.steps.some(s=>s.id===a.stepId))
+       throw Error('回应必须指向指定版本中的一个转折。');
+   }
    if(a.quote!==undefined||a.start!==undefined){
      const text=it(a.itemId).versions.find(b=>b.id===a.versionId).body.replace(/\r\n?/g,'\n');
      if(!strings(a.quote)||!a.quote.trim()||!Number.isSafeInteger(a.start)||a.start<0||
@@ -106,5 +165,5 @@ function validateStructure(s,allIds){
  for(const p of t.proposals){if(!p||!versions.get(p.revisionId)?.parent||used.has(p.revisionId)||!Object.hasOwn(structStatus,p.status)|| (p.status!=='open'&&(typeof p.decidedAt!=='string'||typeof p.decidedBy!=='string')))throw Error('结构贡献状态无效。');used.add(p.revisionId)}
  if(used.size!==t.revisions.length-1||head.parent&&t.proposals.find(p=>p.revisionId===head.id)?.status!=='adopted')throw Error('结构贡献与采用版本不一致。');
 }
-globalThis.ConcrescoDomain=Object.freeze({kinds,stateLabels,seed,validate,initialStructure,checkParts,structStatus});
+globalThis.ConcrescoDomain=Object.freeze({kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
 })();
