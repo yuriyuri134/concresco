@@ -47,3 +47,11 @@ Git tracks the software and its design notes. Workspace data and credentials liv
 3. Run `npm run workspace -- share-review PR_NUMBER` to inspect the single approved artifact via the service. Run `share-import PR_NUMBER` through the workspace CLI to have the service fetch and verify the GitHub PR directly against `CONCRESCO_PUBLIC_REPO` before importing it as a pending proposal with verified GitHub provenance. Reload the browser to view comparison and adoption controls. Adoption requires a human or appropriately scoped editor to choose it in Concresco, with the space’s current base still matching.
 
 For software changes, follow [the project delivery rules](AGENTS.md).
+
+### Reviewing and responding
+
+The overview groups open proposals by space, record and shared base. Compare two candidates directly, switch the pair when there are more, or draft a separate text proposal while consulting both. Its parent is the version currently adopted in that space. A decision to adopt is separate. Global record search includes candidate and historical versions. The same tab can resume the last record or review after a reload. The bookmark contains IDs only. Drafts are not persisted.
+
+A browser response is an independent research record, visible to workspace readers, with an immutable citation on its first version. The editor can respond to a whole version or select text in its body. A response can itself receive responses. A later revision does not silently inherit the original responses. Browser discussion saves use the workspace editor permission. They do not publish anything or change adopted versions.
+
+API, CLI and MCP writers can use the optional `replyTo` field on record creation (requires `write`). Set `itemId`, `versionId` and `stance`. For a quotation include both `quote` and `start`, the zero-based UTF-16 offset in the target body after normalizing line endings to LF. MCP readers can use `concresco_list_responses` with `itemId`, optional `versionId` and optional `offset` (50 per page), then read a response record by its ID. Restart an older runtime to load the new MCP registration and server-side validation.

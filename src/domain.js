@@ -33,6 +33,19 @@ function validate(x){
  const strings=(...args)=>args.every(v=>typeof v==='string');
  const ids=new Set();for(const item of x.items){if(!strings(item.id,item.kind)||!Object.hasOwn(kinds,item.kind)||ids.has(item.id)||!Array.isArray(item.versions)||!item.versions.length||item.versions.length>500)throw Error('记录结构不完整。');ids.add(item.id);const vi=new Set();for(const v of item.versions){if(!strings(v.id,v.title,v.body,v.author,v.at)||vi.has(v.id)||(v.parent!==null&&!vi.has(v.parent)))throw Error('版本结构不完整。');if(v.payload!==undefined)validatePayload(v.payload);if(item.kind==='dataset'&&v.payload?.type!=='table')throw Error('数据表缺少原生表示。');vi.add(v.id)}}
  const it=id=>x.items.find(i=>i.id===id);const ver=(id,v)=>it(id)?.versions.some(a=>a.id===v);for(const i of x.items)for(const v of i.versions){const run=v.payload?.run;if(run&&!ver(run.input.itemId,run.input.versionId))throw Error('计算结果引用不存在的输入版本。');if(run&&it(run.input.itemId).versions.find(z=>z.id===run.input.versionId).payload?.type!=='table')throw Error('计算输入不是数据表。');}const si=new Set();for(const s of x.spaces){if(!strings(s.id,s.name,s.description,s.createdAt)||si.has(s.id)||!Array.isArray(s.refs)||!['cards','list','network','simulation'].includes(s.view))throw Error('空间结构不完整。');si.add(s.id);const used=new Set();for(const r of s.refs){if(!ver(r.itemId,r.versionId)||used.has(r.itemId))throw Error('空间引用无效。');used.add(r.itemId)}}
+
+ // A response is an independent record. Its original citation never follows an adoption pointer.
+ for(const i of x.items) for(const v of i.versions) {
+   const a=v.replyTo;
+   if(a===undefined)continue;
+   if(!a||v!==i.versions[0]||!strings(a.itemId,a.versionId,a.stance)||!a.stance.trim()||
+      a.stance.length>50||a.itemId===i.id||!ver(a.itemId,a.versionId))throw Error('回应目标或版本无效。');
+   if(a.quote!==undefined||a.start!==undefined){
+     const text=it(a.itemId).versions.find(b=>b.id===a.versionId).body.replace(/\r\n?/g,'\n');
+     if(!strings(a.quote)||!a.quote.trim()||!Number.isSafeInteger(a.start)||a.start<0||
+        !text.startsWith(a.quote,a.start))throw Error('回应引文与目标版本的原文不一致。');
+   }
+ }
  for(const r of x.relations){if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
  for(const p of x.proposals){if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
  for(const e of x.events){if(!strings(e.id,e.at,e.text,e.author)||(e.spaceId!==null&&!si.has(e.spaceId)))throw Error('历史记录无效。')}

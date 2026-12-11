@@ -478,3 +478,36 @@ test('unreference enforces structure membership, permissions, and provenance acr
   assert.notEqual(afterCli.revision, reLinked.revision);
   assert.equal(afterCli.state.spaces.find(s => s.id === 'concresco').refs.some(r => r.itemId === 'transfer'), false);
 });
+
+test('MCP responses cite immutable text and cannot use proposal privileges to append records',async t=>{
+  const paths=await temporary(t);
+  const runtime=await service(t,paths);
+  const ownerToken=await createCredential(paths.access,'test-owner',allScopes);
+  const api=connectWorkspace({CONCRESCO_URL:runtime.origin,CONCRESCO_TOKEN:ownerToken});
+  const {revision}=await api.import(initialRevision,fixture());
+  const target=await api.createRecord(revision,{kind:'research',title:'Model',body:'one\r\ntwo'});
+  async function clientFor(name,scopes){
+    const token=await createCredential(paths.access,name,scopes);
+    const client=new Client({name,version:'1'});
+    t.after(()=>client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL('/mcp',runtime.origin),{
+      requestInit:{headers:{Authorization:'Bearer '+token}}
+    }));
+    return client;
+  }
+  const read=await clientFor('tester-reader',['read','propose']);
+  const writer=await clientFor('tester-writer',['read','write']);
+  const replyTo={itemId:target.id,versionId:target.versionId,stance:'evidence',start:4,quote:'two'};
+  const create={name:'concresco_create_record',arguments:{revision:target.revision,...mainRecord,replyTo}};
+  assert.equal((await read.callTool(create)).isError,true);
+  for(const wrong of [{quote:'one'},{start:99},{versionId:'unknown'}]){
+    await assert.rejects(api.createRecord(target.revision,{...mainRecord,replyTo:{...replyTo,...wrong}}),
+      error=>error.status===422);
+  }
+  const saved=await writer.callTool(create);
+  assert.ok(saved.structuredContent?.id);
+  const found=await read.callTool({name:'concresco_list_responses',arguments:{itemId:target.id,versionId:target.versionId}});
+  assert.equal(found.structuredContent.total,1);
+  assert.equal(found.structuredContent.replies[0].author,'tester-writer');
+  assert.deepEqual((await api.record(saved.structuredContent.id)).record.versions[0].replyTo,replyTo);
+});

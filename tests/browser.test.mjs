@@ -178,3 +178,96 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     assert.equal(afterUnlink.state.items.some(i => i.id === 'transfer'), true);
     assert.deepEqual(errors, []);
   });
+
+test('home surfaces sibling proposals, pinned replies and independent synthesis across reload and adoption',
+  {timeout: 45000}, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'concresco-discussion-'));
+    const access = join(root, 'access');
+    const running = await startServer({directory: join(root, 'data'), access, port: 0});
+    t.after(async () => {
+      await new Promise(resolve => {running.server.close(resolve); running.server.closeAllConnections();});
+      await rm(root, {recursive: true, force: true});
+    });
+    const token = await createCredential(access, 'test-editor', allScopes);
+    const api = connectWorkspace({CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: token});
+    const seed = globalThis.ConcrescoDomain.seed();
+    seed.spaces.reverse();
+    seed.spaces[0].refs.push({itemId:'architecture',versionId:'architecture-v1'});
+    const {revision} = await api.import(initialRevision,seed);
+    const candidate = await api.propose(revision,{
+      itemId:'architecture', spaceId:'concresco', base:'architecture-v1',
+      title:'第二个候选',body:'同一证据有不同边界。\n同一证据未必支持另一项判断。',reason:'未采纳的对照材料'
+    });
+    const browser = await chromium.launch({channel:process.env.CONCRESCO_BROWSER_CHANNEL||undefined});
+    t.after(()=>browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5500);
+    const errors = [];
+    page.on('pageerror',e=>errors.push(e.message));
+    const button = name=>page.getByRole('button',{name,exact:true});
+    const noOverflow = async()=>assert.equal(await page.evaluate(()=>
+      document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('dialog[open],main')]
+        .every(el=>el.scrollWidth<=el.clientWidth+1)),true);
+    await page.goto(running.origin);
+    await page.getByLabel('工作区凭据').fill(token);
+    await button('连接').click();
+    await button('并排对照 · 2').click();
+    await page.locator('.candidate').filter({hasText:'第二个候选'}).getByText('写回应').click();
+    await button('引用选中文字').click();
+    await page.getByLabel('你的回应').fill('需要进一步复核。');
+    await button('保存回应').click();
+    await page.getByRole('alert').getByText(/请重新选中原文/).waitFor();
+    await page.locator('#original').evaluate(el=>el.setSelectionRange(el.value.lastIndexOf('同一证据'),el.value.lastIndexOf('同一证据')+4));
+    await button('引用选中文字').click();
+    await page.getByLabel('回应方式').selectOption('质疑');
+    await api.createRecord(candidate.revision,{kind:'question',title:'同时出现的新问题',body:'保留并发工作'});
+    await button('保存回应').click();
+    await page.getByText(/草稿已保留/).waitFor();
+    assert.equal(await page.getByLabel('你的回应').inputValue(),'需要进一步复核。');
+    await button('保存回应').click();
+    await page.locator('.candidate .reply').waitFor();
+    const after = await api.snapshot();
+    const record = after.state.items.at(-1).versions[0];
+    assert.equal(record.author,'test-editor');
+    assert.deepEqual(record.replyTo,{itemId:'architecture',versionId:candidate.versionId,
+      stance:'质疑',quote:'同一证据',start:'同一证据有不同边界。\n'.length});
+    assert.deepEqual(after.state.spaces.map(s=>s.refs),seed.spaces.map(s=>s.refs));
+    await page.reload();
+    await page.getByRole('button',{name:/继续对照/}).click();
+    await page.locator('dialog .reply').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('main [data-act="citation"]').click();
+    assert.equal(await page.locator('mark').textContent(),'同一证据');
+    await button('搜索全部版本').click();
+    await page.getByLabel('搜索记录').fill('未采纳的对照材料');
+    await page.locator('.record').getByText('第二个候选').click();
+    assert.equal(await page.locator('.detail .title').innerText(),'第二个候选');
+    await button('关闭详情').click();
+    await button('返回总览').click();
+    await page.setViewportSize({width:390,height:844});
+    await noOverflow();
+    await button('并排对照 · 2').click();
+    await noOverflow();
+    await button('提出另一份方案').click();
+    await page.getByLabel('标题',{exact:true}).fill('综合两项设想');
+    await page.getByLabel('新内容').fill('先验证两种解释的适用条件。');
+    page.once('dialog',dialog=>dialog.dismiss());
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByLabel('新内容').inputValue(),'先验证两种解释的适用条件。');
+    await button('提交提议').click();
+    await page.getByText('贡献比较',{exact:true}).waitFor();
+    await noOverflow();
+    const proposed = await api.snapshot();
+    assert.equal(proposed.state.proposals.filter(p=>p.status==='open').length,3);
+    assert.deepEqual(proposed.state.spaces.map(s=>s.refs),seed.spaces.map(s=>s.refs));
+    await button('在本空间采用').click();
+    await page.getByText('已采用新版本，其他空间不受影响。').waitFor();
+    const final = await api.snapshot();
+    assert.equal(final.state.spaces[0].refs.at(-1).versionId,'architecture-v1');
+    assert.equal(final.state.spaces[1].refs.find(r=>r.itemId==='architecture').versionId,final.state.proposals.at(-1).next);
+    await page.getByText('基线已变').waitFor();
+    await page.locator('.proposal-row').filter({hasText:'第二个候选'}).getByText('查看差异').click();
+    assert.ok(await button('在本空间采用').isDisabled());
+    await page.locator('dialog .reply').getByText('需要进一步复核。').waitFor();
+    assert.deepEqual(errors,[]);
+  });

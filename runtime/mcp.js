@@ -137,7 +137,20 @@ export function createMcpServer(app) {
       const relations = itemId ? state.relations.filter(r => r.from === itemId || r.to === itemId) : state.relations;
       return { revision, total: relations.length, relations: relations.slice(0, 200) };
     });
-  tool('concresco_create_record', 'Create a record against the revision returned by a workspace read.',
+  tool('concresco_list_responses', 'Find replies to a record or exact version. Read a returned record to see its full text.',
+    { itemId: id, versionId: id.optional(), offset: z.number().int().nonnegative().optional() }, true,
+    async ({ itemId, versionId, offset = 0 }) => {
+      const { revision, state } = await app.snapshot();
+      const replies = state.items.filter(i => {
+        const target = i.versions[0].replyTo;
+        return target?.itemId === itemId && (!versionId || target.versionId === versionId);
+      });
+      return { revision, total: replies.length, replies: replies.slice(offset, offset + 50).map(i => {
+        const { id: versionId, author, at, replyTo } = i.versions[0];
+        return { itemId: i.id, versionId, author, at, stance: replyTo.stance, targetVersionId: replyTo.versionId };
+      }) };
+    });
+  tool('concresco_create_record', 'Create a record (write scope). Optional replyTo pins a response to an exact version. Supply both quote and start (UTF-16 offset in LF-normalized body), or omit both for a whole version.',
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
     revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
