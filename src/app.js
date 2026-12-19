@@ -201,6 +201,7 @@ function persistRender(msg){render();void save(msg)}
 function choose(id,v){$('detail').scrollTop=0;selected=id;selectedVersion=v||currentV(id)?.id||null;detailOpen=true;bookmark({record:id,version:selectedVersion,space:ref(space(current),id)?current:null});renderDetail();if(tab!=='journey')renderMain()}
 function closeDetail(){selected=null;selectedVersion=null;detailOpen=false;if(tab==='journey')renderDetail();else render()}
 function navigate(id,nextTab) {
+  if(nextTab!=='home'&&location.hash.startsWith('#object='))history.pushState(null,'','#desk');
   current=id;
   tab=nextTab||(structureHead(space(id))?.parts.length?'structure':'overview');
   filter='';selected=null;selectedVersion=null;detailOpen=false;
@@ -511,7 +512,7 @@ function researchDesk(){
       <button class="primary" data-act="studio" data-id="${h(id)}" data-ver="${h(ver)}" data-value="${h(sid)}">继续研究 ${number(ver)} →</button></div></div>
       <h1>${h(v.title)}</h1>
       ${target?`<div class="notice">${h(target.stance)} · ${researchLink(target.itemId,target.versionId,'',version(target.itemId,target.versionId).title+' · '+numberOf(target.itemId,target.versionId),'textlink')}${target.quote?`<blockquote>${h(target.quote)}</blockquote>`:''}</div>`:''}
-      <div class="research-text" tabindex="0">${h(v.payload?diffContent(v):v.body||'该版本没有文字正文。')}</div>
+      ${globalThis.ConcrescoAtlas?.resume(v)||''}<div class="research-text" tabindex="0">${h(v.payload?diffContent(v):v.body||'该版本没有文字正文。')}</div>
       <div class="research-refs">${adopted.map(s=>researchLink(id,ref(s,id).versionId,s.id,s.name+' · 采用 '+number(ref(s,id).versionId),s.id===sid?'current':'')).join('')||'暂无空间引用'}</div>
       <details><summary>固定引用 · 供人或 AI 接续</summary><pre>${h(JSON.stringify({itemId:id,versionId:ver,spaceId:sid||null},null,2))}</pre>
       <a href="${h(positionURL(id,ver,sid))}">此版固定链接</a></details>
@@ -544,17 +545,20 @@ function openPosition(id,ver,sid,view){
   visitPosition();
 }
 window.addEventListener('popstate',()=>{
-  if(workspace.enabled&&workspace.revision&&!workspace.dirty&&!workspace.busy)visitPosition();
+  if(!workspace.busy&&!workspace.dirty)visitPosition();
 });
 
 function renderHome() {
+  const route=new URLSearchParams(location.hash.slice(1));
+  if(route.has('object')&&globalThis.ConcrescoAtlas)return ConcrescoAtlas.render();
   const groups=groupedProposals(state.proposals.filter(p=>p.status==='open').reverse());
   const structures=state.spaces.reduce((n,s)=>n+pendingStructures(s),0);
   const total=structures+groups.reduce((n,g)=>n+g.length,0);
   const replies=state.items.filter(i=>i.versions[0].replyTo).reverse();
   const questions=state.items.filter(i=>i.kind==='question');
   const hasContent=state.items.length||state.spaces.length;
-  return researchDesk()+`<div class="eyebrow">Concresco &nbsp; / &nbsp; Workspace</div>
+  const entrance=!location.hash&&globalThis.ConcrescoAtlas?ConcrescoAtlas.render():'';
+  return entrance+researchDesk()+`<div class="eyebrow">Concresco &nbsp; / &nbsp; Workspace</div>
     <div class="toolbar home-title"><h1>工作区总览</h1><button data-act="search-all">搜索全部版本</button></div>
     <p class="desc">${state.spaces.length} 个空间　${state.items.length} 条记录　${total} 项待讨论</p>
     ${journeyPreview()}
@@ -578,7 +582,7 @@ function contextPanel() {
     <button class="textlink" data-act="all-history">查看全部历史 →</button>`;
 }
 function renderSidebar() {
-  $('sidebar').innerHTML=`<button class="primary new" data-act="new-item">＋ 新起点</button>
+  $('sidebar').innerHTML=`<a class="ax-entry" href="#object=us">◎　对象研究</a><button class="primary new" data-act="new-item">＋ 新起点</button>
     ${workspace.enabled?'<button class="nav" data-act="focus-record"><span class="navicon">◌</span>当前研究</button><button class="nav" data-act="notebook">旧研究本与示例</button>':''}
     <button class="nav ${tab==='home'?'active':''}" data-act="home"><span class="navicon">◉</span>工作区总览</button>
     <button class="nav ${tab==='journey'?'active':''}" data-act="journey"><span class="navicon">↳</span>发展脉络</button>
@@ -943,7 +947,8 @@ case'studio':{
   if(id&&ver){args.set('record',id);args.set('version',ver);if(value||ref(space(current),id))args.set('space',value||current)}
   location.href='/studio.html#'+args.toString();break;
 }
-case'home':navigate('all','home');document.querySelector('.home-title')?.scrollIntoView({block:'center'});break;
+case'keep-object':ConcrescoAtlas.keep();break;
+case'home':history.pushState(null,'','#desk');navigate('all','home');document.querySelector('.home-title')?.scrollIntoView({block:'center'});break;
 case'all-history':navigate('all','history');break;
 case'go-contributions':navigate(id,'contributions');break;
 case'search-all':navigate('all');$('search').focus();break;
