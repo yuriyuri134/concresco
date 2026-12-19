@@ -477,6 +477,11 @@ test('account boundaries, constrained trade allocations and record resumption', 
  await page.locator('.ax-saved .ax-return').first().waitFor();
  await page.reload();await page.locator('.ax-saved .ax-return').first().click();
  assert.equal(await slider.inputValue(),'4200');
+ await atlas.getByText('自由边界',{exact:true}).click();
+ await atlas.getByText('纳入金融机构 · 2 项翻转 ↗',{exact:true}).click();
+ assert.match(await atlas.locator('tr.selected').innerText(),/-76.0\s+-196.5\s+256.3\s+294.5/);
+ await page.reload();
+ assert.match(await atlas.locator('tr.selected').innerText(),/294.5/);
  const result=(await api.snapshot()).state.items.at(-1).versions[0];
  assert.match(result.body,/x25=4200/);
  assert.deepEqual(errors,[]);

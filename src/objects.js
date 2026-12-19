@@ -98,7 +98,7 @@ const tablesByName={sector:'S1_2_i_a',nation:'S1_1_i_a',trade:'F81_s'};
 const sectorNames=['家庭与非营利机构','非公司制企业','非金融公司','金融机构','联邦政府','州与地方政府','海外部门'];
 const ids=['households','unincorporated','corporations','finance','federal','local','world'];
 const roles=['家庭消费、住房和储蓄，含服务家庭的非营利机构。','独资、合伙等非公司制非金融企业。与非金融公司合起来才是下方商业信用研究的范围。','公司制非金融企业。扩大到所有非金融企业时，需加上非公司制企业。','提供支付、融资、保险和资产管理等服务。部门净额不显示机构间的风险集中。','联邦层面的收入与支出。这里的净借入与预算赤字统计口径不同。','州政府、地方政府及所属机构，在国内投资中单独列示。','从海外部门一侧计量与美国的往来。它不在美国国内总量之内。'];
-const views={map:'整体',sector:'部门对照',income:'生产与收入',flow:'商业信用',sources:'证据',library:'研究对象'};
+const views={map:'整体',sector:'部门对照',boundary:'自由边界',income:'生产与收入',flow:'商业信用',sources:'证据',library:'研究对象'};
 const metrics={capital:['资本账户',38,39,40,41,42,43,44,46],financial:['金融账户',47,48,49,50,51,52,53,54],production:['增加值',1,2,3,4,5,6,7,null],investment:['固定投资',21,22,23,24,25,26,27,null],worth:['年末净值',null,76,77,78,79,80,81,82]};
 const nation={1:'增加值 · 收入法',2:'固定资本消耗',3:'净增加值',4:'雇员报酬',5:'其中工资薪金',7:'生产及进口税净额',8:'净营业盈余',9:'来自海外的收入',10:'支付海外的收入',11:'国民净收入',39:'可支配净收入',40:'最终消费',41:'净储蓄',43:'统计差额',44:'国内生产总值 · 支出法'};
 const tradeNames={1:'总应付',3:'非金融公司应付',4:'非公司制企业应付',5:'联邦应付',11:'总应收',13:'非金融公司应收',14:'非公司制企业应收',21:'统计差额'};
@@ -107,10 +107,71 @@ const tn=x=>usd(x/1000,4);
 const round=x=>Math.round(x*1e6)/1e6;
 const get=(t,r,y)=>r==null?null:tables[t][r][y-(t==='trade'?2022:2017)];
 const pick=(arr,k,d)=>arr.includes(k)?k:d;
+// Each boundary is a set of stable sector identifiers. A reference preserves
+// both sets, independent of the chart, year or order in which they were edited.
+function group(raw,fallback){
+ const keys=new Set((raw||'').split(','));
+ return ids.filter(id=>keys.has(id)).join(',')||fallback;
+}
+function membersOf(key){return key.split(',').map(id=>ids.indexOf(id))}
+function caption(key){return membersOf(key).map(i=>sectorNames[i]).join(' + ')}
+function net(key,year){
+ return ['capital','financial'].map(m=>round(membersOf(key).reduce((total,i)=>total+get('sector',metrics[m][i+2],year),0)));
+}
+function changes(s){
+ const a=net(s.base,s.year),b=net(s.scope,s.year);
+ return {a,b,delta:b.map((v,i)=>round(v-a[i]))};
+}
+function boundaryNote(s){
+ const {a,b,delta}=changes(s);
+ return [s.year+' 年 · 资本账户 / 金融账户净贷出，十亿美元，负数表示净借入。',
+ '参照 A　'+caption(s.base)+'　'+a.map(n=>usd(n)).join(' / '),
+ '观察 B　'+caption(s.scope)+'　'+b.map(n=>usd(n)).join(' / '),
+ '边界差 B − A　'+delta.map(n=>usd(n)).join(' / '),
+ '部门净额加总，不识别成员间交易。美国金融账户 2026 年 6 月版 S1.2.i.a 第 39–44、46、48–54 行。',source+'S1_2_i_a.htm'].join('\n');
+}
+function boundary(s){
+ const options=ids.map((id,i)=>{
+  const chosen=membersOf(s.scope).includes(i),only=chosen&&s.scope===id;
+  const next=group((chosen?s.scope.split(',').filter(k=>k!==id):[s.scope,id]).join(','),s.scope);
+  return only?`<button disabled title="至少保留一个部门">✓ ${sectorNames[i]}</button>`:chip(s,{scope:next},(chosen?'✓ ':'＋ ')+sectorNames[i],chosen);
+ }).join('');
+ const rows=Array.from({length:8},(_,j)=>{
+  const year=2025-j,{a,b}=changes({...s,year});
+  const names=['资本','金融'].filter((_,i)=>a[i]*b[i]<0);
+  return `<tr class="${s.year===year?'selected':''}"><th>${choose(s,{year},year+' ↗')}</th>${[...a,...b].map((v,k)=>`<td class="${a[k%2]*b[k%2]<0?'disagree':''}">${usd(v)}</td>`).join('')}<td>${names.length===2?'两者':names[0]||'—'}</td></tr>`;
+ }).join('');
+ return `<div class="ax-note"><b>A　${caption(s.base)}</b><br>B　${caption(s.scope)}</div>
+ <div class="ax-tabs">${options}</div>
+ <div class="ax-tabs">${choose(s,{base:s.scope},'把 B 固定为参照','solid')}${chip(s,{scope:s.base},'还原 B',false)}${chip(s,{base:s.scope,scope:s.base},'交换 A / B',false)}</div>
+ <div class="ax-scroll"><table aria-label="自由边界八年对照"><thead><tr><th>净贷出</th><th colspan="2">A · 参照</th><th colspan="2">B · 观察</th><th>正负翻转</th></tr><tr><th>年份</th><th>资本</th><th>金融</th><th>资本</th><th>金融</th><th>A → B</th></tr></thead><tbody>${rows}</tbody></table></div>
+ <p class="ax-small">单位为十亿美元。正值表示净贷出，负值表示净借入。橙色表示同一账户在两种边界下发生方向翻转。海外部门按海外一侧计量。</p>`;
+}
+function boundaryDetail(s){
+ const {delta}=changes(s);
+ const diff=ids.flatMap((id,i)=>{
+  const sign=Number(membersOf(s.scope).includes(i))-Number(membersOf(s.base).includes(i));
+  return sign?[`<div>${sign>0?'纳入':'移出'} ${sectorNames[i]}<br><b>${net(id,s.year).map(v=>usd(sign*v)).join('　/　')}</b></div>`]:[];
+ });
+ const candidates=ids.flatMap((id,i)=>{
+  const has=membersOf(s.scope).includes(i);
+  const next=group(has?s.scope.split(',').filter(k=>k!==id).join(','):s.scope+','+id,s.scope);
+  const before=net(s.scope,s.year),after=net(next,s.year);
+  const flips=before.filter((v,j)=>v*after[j]<0).length;
+  return flips?[choose(s,{base:s.scope,scope:next},(has?'移出':'纳入')+sectorNames[i]+' · '+flips+' 项翻转 ↗')]:[];
+ });
+ return `<div class="ax-tag">${s.year}　B − A · 资本 / 金融</div><h2>${delta.map(v=>usd(v)).join(' / ')}</h2>
+ <div class="ax-note">${diff.join('<hr>')||'两组相同。增减一个部门即可比较。'}</div>
+ <b>从 B 再改一个部门</b><p class="ax-small">以下选择会把当前 B 固定为 A，并改变至少一项净借贷方向。</p>
+ ${candidates.join('')||'<p>单独改变一个部门无法翻转方向。</p>'}
+ <p>部门净额可相加，不能据此推出谁向谁放贷。切换统计边界也不代表发生了交易。</p>
+ ${inspect(s,'sector',41)}`;
+}
+
 function read(hash=location.hash){
  const a=new URLSearchParams(hash.slice(1));
  const num=(k,d)=>!a.get(k)||!Number.isFinite(+a.get(k))?d:+a.get(k);
- return {object:pick([...ids,'us','trade-credit','national-income'],a.get('object'),'us'),
+ return {base:group(a.get("base"),"corporations"),scope:group(a.get("scope"),"unincorporated,corporations"),object:pick([...ids,'us','trade-credit','national-income'],a.get('object'),'us'),
    lens:pick(Object.keys(views),a.get('lens'),'map'), year:pick([2018,2019,2020,2021,2022,2023,2024,2025],num('year',2025),2025),
    metric:pick(Object.keys(metrics),a.get('metric'),'capital'),line:pick(Object.keys(nation),a.get('line'),'44'),
    focus:pick(ids,a.get('focus'),''),x24:num('x24',4000),x25:num('x25',4100),known:a.get('known')!=='0'?1:0,edge:pick([0,1,2,3],num('edge',0),0)};
@@ -130,9 +191,9 @@ function model(s){
 }
 function address(s){
  const {xs}=model(s);
- return '#'+new URLSearchParams({...s,focus:ids.includes(s.object)?s.object:(s.object==='us'?'':s.focus),x24:xs[0],x25:xs[1],edition:'20260611'}).toString();
+ return '#'+new URLSearchParams({object:s.object,...s,focus:ids.includes(s.object)?s.object:(s.object==='us'?'':s.focus),x24:xs[0],x25:xs[1],edition:'20260611'}).toString();
 }
-const title=s=>s.object==='trade-credit'?edgeNames[s.edge]:sectorNames[ids.indexOf(s.object)]||({'us':'美国经济','trade-credit':'非金融企业之间的欠款','national-income':nation[s.line]})[s.object];
+const title=s=>s.lens==='boundary'?'边界 · '+caption(s.scope):s.object==='trade-credit'?edgeNames[s.edge]:sectorNames[ids.indexOf(s.object)]||({'us':'美国经济','trade-credit':'非金融企业之间的欠款','national-income':nation[s.line]})[s.object];
 const choose=(s,patch,label,cls='')=>`<a class="ax-link ${cls}" href="${h(address({...s,...patch}))}">${h(label)}</a>`;
 const chip=(s,p,label,on)=>choose(s,p,label,on?'on':'');
 const flowLink=s=>choose(s,{lens:'flow',object:'trade-credit'},'展开企业间欠款 ↗','solid');
@@ -193,7 +254,7 @@ function sector(s){
  return `<tr class="${s.object===o?'selected':''}"><th>${choose(s,{object:o},sectorNames[i]||'美国国内合计')}</th>${[a,b].map((v,j)=>`<td>${choose(s,{object:o,metric:j?'financial':'capital'},usd(v),a*b<0?'disagree':'')}</td>`).join('')}<td>${usd(round(a-b))}</td></tr>`;
  }).join('')}</tbody></table></div>
  <p>正数表示净贷出，负数表示净借入。橙色标出方向不同的读数。两种账户从储蓄与投资、金融资产与负债交易分别测量，差额本身无法解释成因。</p>
- <div class="ax-note">把公司和非公司制企业合在一起，净额方向还会相反吗？ ${choose(s,{metric:'capital',object:'corporations'},'检查企业边界 →')}</div>${boundaries(s)}`;
+ <div class="ax-note">把公司和非公司制企业合在一起，净额方向还会相反吗？ ${choose(s,{lens:'boundary',base:'corporations',scope:'unincorporated,corporations'},'检查企业边界 →')}</div>${boundaries(s)}`;
 }
 function sectorDetail(s){
  const i=ids.indexOf(s.object),row=rowFor(s,i),v=get('sector',row,s.year),b=get('sector',metrics.financial[i+2],s.year),a=get('sector',metrics.capital[i+2],s.year);
@@ -291,10 +352,12 @@ function library(){
 }
 function target(s,lens){
  const prev=s.object;
+ if(lens==='boundary'&&!new URLSearchParams(location.hash.slice(1)).has('scope')&&ids.includes(prev))return {...s,lens,base:prev,scope:prev};
  return {...s,lens,focus:ids.includes(prev)?prev:s.focus,object:['sources','flow'].includes(lens)?'trade-credit':lens==='income'?'national-income':ids.includes(prev)?prev:(s.focus||'us'),
  metric:lens==='sector'&&s.metric!=='financial'?'capital':s.metric};
 }
 function note(s){
+ if(s.lens==="boundary")return boundaryNote(s);
  const {xs,delta,b}=model(s),i=ids.indexOf(s.object);
  if(s.object==='trade-credit')return `推演 · 选中“${edgeNames[s.edge]}”，2025 年假设余额 ${tn(model(s).amounts[s.edge])} 万亿美元。非金融企业间贸易欠款，单位万亿美元。2024 假设 ${tn(xs[0])}，2025 假设 ${tn(xs[1])}，年差 ${tn(delta)}。2025 条件范围 ${tn(b[1].low)} 至 ${tn(b[1].high)}。差额单列，${s.known?'已':'未'}约束联邦对海外欠款。真实方向未定。\n${source}F81_s.htm`;
  if(s.object==='national-income')return `${s.year} 年 ${title(s)} · ${usd(get('nation',s.line,s.year))} 十亿美元，第 ${s.line} 行。\n${source}S1_1_i_a.htm`;
@@ -321,10 +384,10 @@ function keep(){
 }
 function renderAtlas(){
  const s=read(), l=s.lens, isMap=l==='map'||l==='sector',credit=l==='flow'||l==='sources',lib=l==='library';
- const headings={map:'美国经济',sector:'谁在借入，谁在贷出？',income:'生产怎样成为可用收入？',flow:'企业之间的欠款增加了吗？',sources:'总额怎样约束未知关系？',library:'从上次的发现继续'};
- const outlines={map:'从七个部门出发，沿关系进入内部。',sector:'同一部门，两套账户。保留无法对齐的部分。',income:'收入、消费和储蓄，沿一行回看八年变化。',flow:'固定两端的总额，改变中间的连接。',sources:'从原始读数到有条件的上下界。',library:'同一条记录在不同空间里，可以采用不同的版本。'};
- const body=({map,sector,income,flow,sources,library})[l](s);
- const detail=isMap?sectorDetail(s):l==='income'?incomeDetail(s):l==='flow'?flowDetail(s):lib?
+ const headings={boundary:'改变边界，结论还成立吗？',map:'美国经济',sector:'谁在借入，谁在贷出？',income:'生产怎样成为可用收入？',flow:'企业之间的欠款增加了吗？',sources:'总额怎样约束未知关系？',library:'从上次的发现继续'};
+ const outlines={boundary:'固定 A，点选部门增减 B。两组都能重新定义。',map:'从七个部门出发，沿关系进入内部。',sector:'同一部门，两套账户。保留无法对齐的部分。',income:'收入、消费和储蓄，沿一行回看八年变化。',flow:'固定两端的总额，改变中间的连接。',sources:'从原始读数到有条件的上下界。',library:'同一条记录在不同空间里，可以采用不同的版本。'};
+ const body=({map,sector,boundary,income,flow,sources,library})[l](s);
+ const detail=l==='boundary'?boundaryDetail(s):isMap?sectorDetail(s):l==='income'?incomeDetail(s):l==='flow'?flowDetail(s):lib?
  '<p>点标题进入原记录，查看原文、版本与回应。点「回到研究对象」恢复保存时的观察位置和推演。</p>':method(s);
  const total=get('sector',rowFor(s,-1),s.year);
  const {xs,b}=model(s);
@@ -335,7 +398,7 @@ function renderAtlas(){
  <select id="ax-year" aria-label="数据年度">${Array.from({length:8},(_,i)=>`<option ${s.year===2025-i?'selected':''}>${2025-i}</option>`).join('')}</select></div>`}
  ${l==='map'?`<div class="ax-small">${total!=null?'国内合计 '+usd(total)+'　·　':''}${['capital','financial'].includes(s.metric)?'正为净贷出，负为净借入':'均为名义值'}</div>`:''}
  ${body}
- ${isMap?`<div class="ax-bridge">${flowLink(s)}<span>2025 假设 ${tn(xs[1])}　/　范围 ${tn(b[1].low)} – ${tn(b[1].high)} 万亿美元</span></div>`:''}
+ ${isMap?`<div class="ax-bridge">${ids.includes(s.object)?choose(s,{lens:"boundary",base:s.object,scope:s.object},"从当前部门划定边界 ↗","solid"):""}${flowLink(s)}<span>2025 假设 ${tn(xs[1])}　/　范围 ${tn(b[1].low)} – ${tn(b[1].high)} 万亿美元</span></div>`:''}
  </div><div class="ax-inspector"><div class="ax-tag">${lib?'继续研究':credit?'关系也是对象':'当前对象'}</div><h2>${lib?'原文与现场':title(s)}</h2><div id="ax-detail">${detail}</div>
  ${lib?'':'<button class="ax-save primary" data-act="keep-object">＋ 保留为对象</button>'}
  <div class="ax-small">美国金融账户 · 2026 年 6 月 11 日版<br>固定历史截面，未联网刷新</div></div></div></section>`;

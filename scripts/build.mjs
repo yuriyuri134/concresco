@@ -21,6 +21,8 @@ async function install8011(){
  const studio=resolve(homedir(),'concresco-studio');
  const previous={
   "src/objects.js": [
+    "37520b86d939501b0737ebb88488a4846e29348d19d4b2ca97c9b2737cf7078f",
+    "5b7b78d9ad7902527884608c43d3b8bc77f59fa93adcb6e449214f4751c032d5",
     "49bf35a33d9e12cb8678c3ce44ea2759301bb1a5a3552b10abc189284b12cbac",
     "83f2896fb904596285542ecd4fb6486b5754c1685f953801f8d9cddf81c5ba2c"
   ],
