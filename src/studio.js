@@ -34,20 +34,45 @@ function initial(){
  {id:'reading',group:'Concresco 设计',title:'工具怎样融入研究？',body:'把当前正在写的内容留在眼前，允许另外一条思路在旁边展开。引用时保留当时的原句，回去时也能看到后来发生的变化。\n\n修改条件时，实验应该立即重算。人写下的判断则应该保留，等人重新核对。',refs:true,history:[],note:''}
  ]};
 }
-const disk=bridge?sessionStorage:localStorage, key='concresco.studio.1';
+const args=new URLSearchParams(location.hash.slice(1));
+const live=bridge?.enabled && !args.has('notebook');
+const disk=bridge?sessionStorage:localStorage, key=live?'concresco.studio.records.1':'concresco.studio.1';
+function sourceURL(r){
+ const params=new URLSearchParams({record:r.itemId,version:r.versionId});
+ if(r.spaceId)params.set('space',r.spaceId);
+ return '#'+params;
+}
+function sourceLink(r){
+ return '<a href="/'+(r?esc(sourceURL(r)):'')+'">'+(r?'返回这版原文与提案':'返回真实工作区')+'</a>';
+}
+const modelMark='\n\n[Concresco · 状态实验 v1]\n';
+function recoverModel(body){
+ const i=body.lastIndexOf(modelMark);
+ if(i<0)return {};
+ try{
+  const data=JSON.parse(body.slice(i+modelMark.length));
+  const model=I.check(data.model);
+  const runs=(data.runs||[]).map(r=>({name:String(r.name),model:I.check(r.model)}));
+  return {model,caption:String(data.caption||'状态实验'),runs};
+ }catch{return {}}
+}
 let db, workspace=null, pending=false;
 try {db=JSON.parse(disk.getItem(key));} catch {}
-db ||= initial();
+db ||= live?{pages:[],edges:[],home:false,queries:[{steps:[]}]}:initial();
 const page=id=>db.pages.find(p=>p.id===id), cur=()=>page(db.current);
 let mode='page', right=window.innerWidth>1100, pinned='', menu=false, timer, saved=true;
 function say(t){$('notice').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('notice').textContent='',3600)}
 function store(){
  try{disk.setItem(key,JSON.stringify(db));saved=true}
  catch{saved=false;say('浏览器保存失败，请立即导出研究本。')}
- if($('saved'))$('saved').textContent=saved?(bridge?'本标签页已保存':'本机已保存'):'保存失败';
+ if($('saved'))$('saved').textContent=saved?(bridge?'本标签页草稿 · 未同步':'本机已保存'):'保存失败';
 }
 function jump(id,side=false){
  if(!page(id))return;db.home=false;
+ if(live&&!side){
+   const params=new URLSearchParams(page(id).remote?sourceURL(page(id).remote).slice(1):'');
+   params.set('draft',id);history.replaceState(null,'','#'+params);
+ }
  if(side&&id!==db.current){right=true;pinned=id}
  else{mode='page';db.current=id;pinned='';menu=false;store()}
  render();if(!side&&window.innerWidth<=1100){right=false;render()}if(!side)$('paper')?.scrollTo(0,0)
@@ -57,14 +82,14 @@ function dialog(title,html){
  if(!$('dialog').open)$('dialog').showModal();
 }
 function add(data={}){
- const p={id:uid(),title:'',group:cur().group,body:'',note:'',history:[],...data};
+ const p={id:uid(),title:'',group:cur()?.group||'研究草稿',body:'',note:'',history:[],...data};
  db.pages.push(p);$('dialog').close();jump(p.id);
  $(p.title?'body':'title')?.focus()
 }
 const label=p=>p.title||p.body.slice(0,22)||'未命名';
 const lens=p=>p.model?'lab':p.origin?'fork':'note';
 const O=globalThis.ObjectSpace;
-if(!db.edges){O.seed(db);db.home=true;db.current='object'}
+if(!live&&!db.edges){O.seed(db);db.home=true;db.current='object'}
 let stage='structure',queryIndex=0, customSteps=[], sourceId='identity';
 function splitModel(p){
  if(db.pages.some(q=>q.modelId===p.id))return say('这份模型已经被其他研究页共用。');
@@ -114,7 +139,7 @@ function panoramic(){
 }
 function world(){
  $('app').className=menu?'menu':'';
- $('app').innerHTML=sidebar()+'<main><header><div class="crumb">'+small('menu','目录','menu')+icon('box')+' 对象全景</div>'+btn('jump','继续研究 · '+label(cur()),'note','plain',cur().id)+'</header><div id="paper">'+panoramic()+'</div></main>';
+ $('app').innerHTML=sidebar()+'<main><header><div class="crumb">'+small('menu','目录','menu')+icon('box')+' 旧研究本与示例 · 本地试案，不影响工作区采用</div>'+btn('jump','继续研究 · '+label(cur()),'note','plain',cur().id)+'</header><div id="paper">'+panoramic()+'</div></main>';
  if($('subject'))$('subject').onchange=e=>handle('selectPart',e.target.value);
  if($('qsource'))$('qsource').onchange=e=>{sourceId=e.target.value;render()};
  document.querySelectorAll('[data-step]').forEach(el=>el.onchange=()=>{customSteps=[...(customSteps.length?customSteps:db.queries[queryIndex].steps)];customSteps[+el.dataset.step]=el.value;render()})
@@ -122,7 +147,7 @@ function world(){
 function objectAction(a,id){
  const p=page(db.selected),close=()=>$('dialog').close(),s=customSteps.length?customSteps:db.queries[queryIndex].steps;
  switch(a){
- case 'pan':db.home=true;menu=false;break;
+ case 'pan':if(live){history.pushState(null,'','#notebook');location.reload();return}db.home=true;menu=false;break;
  case 'stage':stage=id;if(id==='changes'&&!db.proposals.some(x=>x.target===p.id))db.selected='claim';break;
  case 'selectPart':db.selected=id;break;
  case 'center':close();db.focus=id;db.selected=cardsOf(id)[0]?.id||id;stage='structure';db.home=true;break;
@@ -146,7 +171,7 @@ function objectAction(a,id){
  case 'suggest':return dialog('另写方案','<label>候选正文<textarea id="candidate" rows="9">'+esc(p.body)+'</textarea></label><input id="why" placeholder="为什么改变？">'+btn('offer','保留候选','fork','primary'));
  case 'offer':if(!$('candidate').value.trim()||!$('why').value.trim())return;db.proposals.push({target:p.id,base:p.body,body:$('candidate').value,why:$('why').value,status:'候选'});close();break;
  case 'accept':case 'leave':{
-  const x=db.proposals[+id];if(a==='accept'&&p.body===x.base){checkpoint(p,'采用前');p.body=x.body;x.status='已采用'}else x.status='保留分歧';break}
+  const x=db.proposals[+id];if(a==='accept'&&p.body===x.base){checkpoint(p,'采用前');p.body=x.body;x.status='本地试案已采用'}else x.status='保留分歧';break}
  case 'split':return splitModel(cur());
  case 'shareModel':return dialog('引用同一模型','<p>多个研究页引用同一套规则。修改会立即影响所有引用页。之前摘录的结果不变。</p>'+db.pages.filter(q=>q.model&&q!==cur()).map(q=>btn('bind',label(q),'lab','row',q.id)).join(''));
  case 'bind':cur().modelId=id;db.edges.push({from:cur().id,kind:'依赖',to:id});close();break;
@@ -158,11 +183,11 @@ function objectAction(a,id){
 
 function sidebar(){
  return '<aside class="left"><div class="brand">'+logo+'Concresco'+small('menu','收起目录','x')+'</div>'+
- btn('pan','对象全景','map',db.home?'row active':'row')+ '<div class="nav">'+btn('new','新建研究页','plus','primary')+btn('find','搜索','search','search')+'</div><div class="scroll">'+
+ btn('pan',live?'旧研究本与示例':'对象全景 · 本地试案','map',db.home?'row active':'row')+ '<div class="nav">'+btn('new','新建研究页','plus','primary')+btn('find','搜索','search','search')+'</div><div class="scroll">'+
  [...new Set(db.pages.map(p=>p.group))].map(g=>'<div class="group">'+icon('box')+esc(g)+small('groupNew','在这里新建','plus',g)+'</div>'+
  db.pages.filter(p=>p.group===g).map(p=>btn('jump',label(p),lens(p),p===cur()&&!db.home?'row active':'row',p.id)).join('')).join('')+
  btn('group','新建空间','plus','muted')+'</div><div class="foot">'+
- (bridge?btn('workspace','工作区记录','pages','row')+'<a href="/">返回工作区</a>':'')+btn('pack','导入与导出','save','row')+'</div></aside>'
+ (bridge?btn('workspace','工作区记录','pages','row')+sourceLink(cur()?.remote):'')+btn('pack','导入与导出','save','row')+'</div></aside>'
 }
 function result(m){
  const r=I.explore(m), lamps=m.rows.length===4&&m.rows.every((row,i)=>row[0]===['00','01','10','11'][i]);
@@ -205,9 +230,11 @@ function area(name,txt,ph,cls=''){
 function main(p){
  const o=p.origin,from=o&&page(o.id), stale=from&&!from.body.includes(o.quote)&&!from.note.includes(o.quote);
  return '<article>'+
- btn('pan','对象全景','map','plain')+area('title',p.title,'给这个问题起个名字','title')+
+ (live?sourceLink(p.remote):btn('pan','对象全景 · 本地试案','map','plain'))+
+ (p.savedRecord?'<p>'+sourceLink(p.savedRecord).replace('返回这版原文与提案','打开上次写入的工作区成果 →')+'</p>':'')+
+ area('title',p.title,'给这个问题起个名字','title')+
  (o?'<div class="source">'+btn('pin',o.title,'quote','plain',o.id)+'<p>'+esc(o.quote)+'</p>'+(stale?'<small>来源已改动，保留了摘录时的文字</small>':'')+'</div>':'')+
- (p.remote?'<div class="source"><b>'+esc(p.remote.title)+'</b><p>'+esc(p.remote.quote)+'</p></div>':'')+
+ (p.remote?'<div class="source"><b>'+esc(p.remote.title)+' · '+esc(p.remote.number||'固定引用')+'</b><p>'+esc(p.remote.quote)+'</p></div>':'')+
  area('body',p.body,'从一句话、一段材料或一个还没想清楚的念头开始…','body')+
  '<div class="tools">'+btn('fork','从选文展开','fork','plain')+btn('link','引用其他页','link','plain')+
  (!modelFor(p)?btn('model','插入实验','lab','plain')+btn('shareModel','引用模型','link','plain'):'')+'</div>'+
@@ -263,7 +290,7 @@ function render(){
  '<span>/</span><span>'+esc(label(p))+'</span></div><div class="segment">'+btn('page','研究页','note',mode==='page'?'sel':'')+btn('map','关系图','map',mode==='map'?'sel':'')+'</div><div class="actions"><small id="saved"></small>'+small('history','版本记录','clock')+small('right','打开或关闭侧栏','pane')+'</div></header>'+
  '<div id="paper" class="'+mode+'">'+(mode==='page'?main(p):map())+'</div></main>'+(side?related(p):'');
  document.querySelectorAll('textarea').forEach(fit);$('paper').scrollTop=old;
- $('saved').textContent=saved?(bridge?'本标签页已保存':'本机已保存'):'保存失败';
+ $('saved').textContent=saved?(bridge?'本标签页草稿 · 未同步':'本机已保存'):'保存失败';
 }
 function choosePage(action){
  dialog('选择研究页','<input id="query" placeholder="搜索标题、内容和笔记" aria-label="搜索研究页"><div id="choices"></div>');
@@ -298,8 +325,8 @@ function fork(p,clone){
  const el=['body','note'].map($).find(t=>t.selectionEnd>t.selectionStart);
  const quote=el?.value.slice(el.selectionStart,el.selectionEnd)||p.body||p.note||label(p);
  const origin={title:label(p),id:p.id,quote};
- if(clone)return add({origin,title:label(p)+' · 分支',model:copy(modelFor(p)),caption:p.caption,body:''});
- add({origin})
+ if(clone)return add({origin,remote:p.remote,title:label(p)+' · 分支',model:copy(modelFor(p)),caption:p.caption,body:''});
+ add({origin,remote:p.remote})
 }
 function cite(id){
  const p=cur(),q=page(id);
@@ -311,9 +338,10 @@ function fileExport(){
  const a=document.createElement('a');a.href=url;a.download='Concresco-studio.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
 }
 function validate(db){
+ if(live&&(db.home||'focus' in db))throw Error('请在旧研究本入口导入此文件');
  if(!Array.isArray(db.edges)||!Array.isArray(db.proposals)||!Array.isArray(db.queries)||!db.queries.length||!Array.isArray(db.pages)||!db.pages.length||new Set(db.pages.map(p=>p.id)).size!==db.pages.length||!db.pages.some(p=>p.id===db.current))throw Error('研究本格式不符');
  const ids=new Set(db.pages.map(p=>p.id));
- if(!['identity','claim','make','compare',db.focus,db.selected].every(id=>ids.has(id))||db.edges.some(e=>!ids.has(e.from)||!ids.has(e.to)||!O.kinds.includes(e.kind))||db.proposals.some(a=>!ids.has(a.target))||db.queries.some(q=>!Array.isArray(q.steps)||q.steps.some(k=>typeof k!=='string')))throw Error('缺少关联对象');
+ if((!live&&!['identity','claim','make','compare',db.focus,db.selected].every(id=>ids.has(id)))||db.edges.some(e=>!ids.has(e.from)||!ids.has(e.to)||!O.kinds.includes(e.kind))||db.proposals.some(a=>!ids.has(a.target))||db.queries.some(q=>!Array.isArray(q.steps)||q.steps.some(k=>typeof k!=='string')))throw Error('缺少关联对象');
  function check(p){
   if(p.modelId&&!db.pages.find(q=>q.id===p.modelId)?.model)throw Error('缺少模型');
   if(!/^[\w-]+$/.test(p.id)||![p.id,p.title,p.group,p.body,p.note].every(x=>typeof x==='string'))throw Error('页面格式不符');
@@ -321,7 +349,11 @@ function validate(db){
   for(const r of p.runs||[])I.check(r.model);
   for(const o of [p.origin,...p.links||[]])if(o&&![o.id,o.title,o.quote].every(x=>typeof x==='string'))throw Error('引用格式不符')
  }
- for(const p of db.pages){check(p);if(!Array.isArray(p.history))throw Error('历史格式不符');for(const h of p.history)check(h.snap)}
+ for(const p of db.pages){check(p);
+  if(live&&p.remote){
+    const r=p.remote,v=workspace.items.find(i=>i.id===r.itemId)?.versions.find(v=>v.id===r.versionId);
+    if(!v||r.title!==v.title||r.quote!==v.body)throw Error('无法核实草稿引用的原文');
+  }if(!Array.isArray(p.history))throw Error('历史格式不符');for(const h of p.history)check(h.snap)}
 }
 async function readRemote(){
  workspace=await bridge.read();
@@ -331,15 +363,24 @@ async function readRemote(){
  '<h3>全部记录 · 各版本</h3>'+workspace.items.map(i=>i.versions.map((v,k)=>btn('attach',v.title+' · v'+(k+1),'note','row',JSON.stringify([null,i.id,v.id]))).join('')).join(''))
 }
 function attach([spaceId,itemId,versionId]){
- const v=workspace.items.find(i=>i.id===itemId)?.versions.find(v=>v.id===versionId);
+ const record=workspace.items.find(i=>i.id===itemId);
+ const v=record?.versions.find(v=>v.id===versionId);
+ if(spaceId&&!workspace.spaces.some(s=>s.id===spaceId))throw Error('找不到来源空间');
  if(!v)throw Error('找不到这个版本');
  const existing=db.pages.find(p=>p.remote?.spaceId===spaceId&&p.remote?.itemId===itemId&&p.remote?.versionId===versionId);
  if(existing){$('dialog').close();return jump(existing.id)}
  const group=workspace.spaces.find(s=>s.id===spaceId)?.name||'工作区';
- add({title:v.title,group,remote:{spaceId,itemId,versionId,title:v.title,quote:v.body}})
+ const number='v'+(record.versions.indexOf(v)+1);
+ const recovered=recoverModel(v.body);
+ add({title:('研究 · '+v.title).slice(0,160),group,...recovered,
+   remote:{spaceId,itemId,versionId,number,title:v.title,quote:v.body}})
 }
 function output(p){
- return [p.origin?.quote,p.body,...(p.links||[]).map(o=>o.title+'\n'+o.quote),modelFor(p)?I.describe(modelFor(p))+'\n'+JSON.stringify(modelFor(p)):'',p.note,...(p.runs||[]).map(r=>r.name+'\n'+I.describe(r.model)+'\n'+JSON.stringify(r.model))].filter(Boolean).join('\n\n')
+ const model=modelFor(p);
+ const text=[p.origin?.quote,p.body,...(p.links||[]).map(o=>o.title+'\n'+o.quote),
+   model?I.describe(model):'',p.note,...(p.runs||[]).map(r=>r.name+'\n'+I.describe(r.model))].filter(Boolean).join('\n\n');
+ const context=p.remote?.spaceId?'\n\n来源空间 · '+p.remote.spaceId:'';
+ return text+(text.trim()?context:'')+(model?modelMark+JSON.stringify({model,caption:p.caption,runs:p.runs||[]}):'');
 }
 async function handle(a,id){
  const owner=cur().modelId?page(cur().modelId):cur(),p=cur(), d=$('dialog'),close=()=>d.close(),index=+id;
@@ -381,27 +422,41 @@ async function handle(a,id){
  case 'record':(p.runs??=[]).unshift({model:copy(owner.model),name:owner.model.actions.filter((_,i)=>owner.model.enabled[i]).join('、')||'只看当前'});store();render();$('note').focus();$('note').scrollIntoView({block:'center'});return;
  case 'review':{
   const r=p.runs[index];return dialog('对照实验','<div class="duo"><div><h3>引用时 · '+esc(r.name)+'</h3>'+result(r.model)+'</div><div><h3>现在</h3>'+result(owner.model)+'</div></div>'+btn('rerun','用原条件新建分支','fork','primary',id))}
- case 'rerun':return add({title:label(p)+' · 复现',model:copy(p.runs[index].model),caption:p.caption,origin:{id:p.id,title:label(p),quote:I.describe(p.runs[index].model)}});
- case 'checkpoint':checkpoint(p,'手动保存');return say('已保存版本');
+ case 'rerun':return add({remote:p.remote,title:label(p)+' · 复现',model:copy(p.runs[index].model),caption:p.caption,origin:{id:p.id,title:label(p),quote:I.describe(p.runs[index].model)}});
+ case 'checkpoint':checkpoint(p,'手动保存');return say('已保存本标签页的草稿版本');
  case 'history':return dialog('版本记录','<p>手动保存和规则编辑前的最近 40 个版本。打开旧版会新建分支。</p>'+p.history.map((h,i)=>btn('restore',new Date(h.time).toLocaleString('zh-CN')+' · '+h.reason,'clock','row',i)).join('')+btn('checkpoint','保存当前版本','bookmark','tint'));
- case 'restore':{const s=copy(p.history[index].snap);delete s.remote;return add({...s,id:uid(),title:label(s)+' · 旧版',origin:{id:p.id,title:label(p),quote:s.body||label(s)}})}
- case 'pack':return dialog('研究本','<p>导出全部空间、页面、实验和历史的 JSON 副本。导入会替换这个浏览器里的研究本。请先导出备份。</p>'+btn('export','导出研究本','save','primary')+'<label>选择要导入的研究本<input id="file" type="file" accept=".json"></label>'+btn('import','确认替换','pages','tint'));
+ case 'restore':{const s=copy(p.history[index].snap);if(!live)delete s.remote;return add({...s,id:uid(),title:label(s)+' · 旧版',origin:{id:p.id,title:label(p),quote:s.body||label(s)}})}
+ case 'pack':if(live)return dialog('导出个人草稿','<p>导出本标签页的研究草稿、引文与模型。文件可能含有私有资料。</p>'+btn('export','导出研究本','save','primary')+'<label>导入此前导出的草稿，替换本标签页草稿<input id="file" type="file" accept=".json"></label>'+btn('import','确认替换','pages','tint'));
+ return dialog('研究本','<p>导出全部空间、页面、实验和历史的 JSON 副本。导入会替换这个浏览器里的研究本。请先导出备份。</p>'+btn('export','导出研究本','save','primary')+'<label>选择要导入的研究本<input id="file" type="file" accept=".json"></label>'+btn('import','确认替换','pages','tint'));
  case 'export':return fileExport();
  case 'import':{const f=$('file').files[0];if(!f)return;const b=JSON.parse(await f.text());validate(b);disk.setItem(key,JSON.stringify(b));db=b;queryIndex=0;customSteps=[];sourceId='identity';close();return jump(b.current)}
  case 'workspace':return readRemote();
- case 'attach':return attach(JSON.parse(id));
+ case 'attach':{
+   const ref=JSON.parse(id);
+   if(!live){
+     location.href='/studio.html'+sourceURL({spaceId:ref[0],itemId:ref[1],versionId:ref[2]});
+     location.reload();return;
+   }
+   return attach(ref);
+ }
  case 'submit':{
   if(!output(p).trim())return say('请先写下研究内容。');
   workspace=await bridge.read();
   const s=workspace.spaces.find(s=>s.id===p.remote?.spaceId);
-  dialog('写入工作区','<p>将以下内容作为独立研究记录添加到「'+esc(s?.name||'全部记录')+'」，工作区读者可见。'+(p.remote?'回应固定的原始版本。':'')+'</p><pre>'+esc(output(p))+'</pre>'+btn('post','确认写入','save','primary'));return}
+  if(p.remote){
+    const r=p.remote, original=workspace.items.find(i=>i.id===r.itemId)?.versions.find(v=>v.id===r.versionId);
+    if(!original||r.title!==original.title||r.quote!==original.body)throw Error('无法核实引用，请重新打开原版');
+  }
+  if(output(p).length>50000)throw Error('研究内容超出 50,000 字，请缩短或导出。');
+  dialog('写入工作区','<p>新增一条工作区读者可见的研究记录。'+(p.remote?'回应「'+esc(p.remote.title)+'」'+esc(p.remote.number||'固定版本')+'，不改变原记录的采用状态。':'')+'</p>'+
+    (s?'<label><input type="checkbox" id="alsoReference"> 同时让「'+esc(s.name)+'」引用这条新记录</label>':'')+'<pre>'+esc(output(p))+'</pre>'+btn('post','确认写入','save','primary'));return}
  case 'post':{
   if(pending)return;
   const r=p.remote;
-  const data={kind:'research',title:label(p).slice(0,160),body:output(p)};
-  if(r){data.replyTo={itemId:r.itemId,versionId:r.versionId,stance:'延伸'};if(r.spaceId)data.spaceId=r.spaceId}
+  const data={kind:'research',title:label(p).trim().slice(0,160)||'研究回应',body:output(p)};
+  if(r){data.replyTo={itemId:r.itemId,versionId:r.versionId,stance:'延伸'};if(r.spaceId&&$('alsoReference')?.checked)data.spaceId=r.spaceId}
   pending=true;
-  try{await bridge.createStudy(data);close();say('已添加独立研究记录。')}finally{pending=false}return}
+  try{const result=await bridge.createStudy(data);p.savedRecord={itemId:result.id,versionId:result.versionId,spaceId:data.spaceId};store();close();render();say('已添加独立研究记录。')}finally{pending=false}return}
  }
  store();render()
 }
@@ -419,13 +474,21 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!$('dialog').open){pinned='';menu=false;render()}
 });
 window.addEventListener('resize',()=>document.querySelectorAll('textarea').forEach(fit));
-if(bridge){
- try{workspace=await bridge.read()}
- catch(e){$('app').innerHTML='<p>请先在<a href="/">本机工作区</a>完成连接。</p>';return}
- const args=new URLSearchParams(location.hash.slice(1));
- if(args.has('record')){
-  history.replaceState(null,'',location.pathname);
-  try{attach([args.get('space'),args.get('record'),args.get('version')])}catch(e){say(e.message)}
+if(bridge?.enabled){
+ try{
+  await fetch('/',{cache:'no-store',credentials:'same-origin'});
+  workspace=await bridge.read()
+ }catch(e){$('app').innerHTML='<p>请先在<a href="/">本机工作区</a>完成连接。</p>';return}
+ if(live){
+  const saved=page(args.get('draft'));
+  if(saved&&(!args.has('record')||(saved.remote?.itemId===args.get('record')&&saved.remote?.versionId===args.get('version')&&saved.remote?.spaceId===args.get('space'))))return jump(saved.id);
+  if(!args.has('record')){
+   $('app').innerHTML='<main><article><h1>从工作区继续研究</h1>'+sourceLink()+' · <a href="/studio.html#notebook" id="old-book">旧研究本与示例</a></article></main>';
+   $('old-book').onclick=e=>{e.preventDefault();location.hash='notebook';location.reload()};
+   await readRemote();return;
+  }
+  try{attach([args.get('space'),args.get('record'),args.get('version')])}
+  catch(e){$('app').innerHTML='<p>指定工作区版本无法打开。'+sourceLink()+'</p>';return}
  }
 }
 render()

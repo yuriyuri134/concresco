@@ -157,3 +157,32 @@ button.brand{padding:0;border:0}
 .turn-index [aria-current=true]{background:var(--soft);font-weight:600}
 .journey-intro .eyebrow{text-transform:none;letter-spacing:.08em}
 @media(min-width:921px){#jump-to-turn{display:none}}
+
+/* Research stays on the same workspace snapshot as the overview. */
+.research-desk{margin:0 0 42px;overflow-wrap:anywhere;border-bottom:1px solid var(--line);padding-bottom:22px}
+.research-row,.research-versions,.research-refs{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.research-row{justify-content:space-between;margin-bottom:10px}
+.research-row>label{font-weight:650;color:var(--accent);letter-spacing:.08em}
+.research-row select{flex:1;min-width:130px;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-size:14px}
+.research-versions{margin:13px 0}
+.research-versions button,.research-refs button{font-size:12px;padding:5px 10px;border-radius:20px}
+.research-versions .active{background:var(--accent);color:white}
+.research-refs{margin:15px 0 12px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted)}
+.research-refs button{white-space:normal;text-align:left}
+.research-refs .current{background:var(--soft);color:var(--accent)}
+.research-paper,.research-proposal,#research-thread article{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:clamp(14px,2vw,27px);margin-bottom:13px;box-shadow:var(--shadow)}
+.research-paper{border-top:3px solid var(--accent)}
+.research-paper h1{font-size:clamp(21px,2vw,29px);line-height:1.42;margin:16px 0}
+.research-text{font-size:16px;line-height:1.9;white-space:pre-wrap;max-height:44vh;overflow:auto}
+.research-desk summary,.research-desk a{cursor:pointer;color:var(--accent);font-size:13px}
+.research-desk pre,.research-desk p{white-space:pre-wrap;overflow-wrap:anywhere}
+.research-desk h2{font-size:17px;margin:18px 0 6px}
+.research-proposal{padding:16px 18px}
+.research-proposal.chosen{border-color:#6d907a}
+.research-proposal strong{font-size:16px;flex:1;min-width:140px}
+.research-proposal .meta{margin-bottom:7px}
+.research-proposal p{color:var(--muted)}
+.research-delta .diff-grid{margin:10px 0;grid-template-columns:repeat(2,minmax(0,1fr))}
+.research-desk .textlink{white-space:normal;text-align:left}
+#research-thread{scroll-margin-top:80px}
+@media(max-width:640px){.research-delta .diff-grid{grid-template-columns:minmax(0,1fr)}.research-row select{order:3;flex:1 0 100%}.research-desk .actions{flex-wrap:wrap}}
