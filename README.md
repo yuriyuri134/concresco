@@ -61,3 +61,9 @@ The MCP overview lists the latest 25 open proposals and per-space counts. Readin
 ### Development accounts
 
 Open **发展脉络** to read how a record evolved, filter by contributor or strength of evidence, and follow an exact source back to the turns that cite it. Editors can challenge a specific turn. Authors can offer competing explanations through the [MCP authoring guide](docs/journeys.md). Accounts remain in workspace data. The software distribution does not include a private account.
+
+### Research studio
+
+Use the local server and open 研究台 or choose 在研究台展开 on an exact version. The server route is /studio.html. The legacy single-file build remains the original standalone application. The studio has an object overview, typed relations, a query composer, local alternatives, and an editable finite model. The example notebook contains design hypotheses. These are separate from workspace records.
+
+Local server drafts use session storage in the current tab. Export JSON to retain the full editable research notebook before closing the tab. Explicitly writing a research record sends a text snapshot and model data, with a reply reference when opened on a workspace version. Server adoption and local alternatives remain independent. A static preview without the browser workspace adapter uses local storage, with no API connection. Do not share a browser profile across accounts.

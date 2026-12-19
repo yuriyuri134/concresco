@@ -45,6 +45,11 @@
     app.dirty = false;
     return result.state;
   };
+  app.createStudy = async data => {
+    const result = await request('/records', { revision: app.revision, data });
+    app.revision = result.revision;
+    return result;
+  };
   app.preview = data => request('/migration/preview', { data });
   app.head = () => request('/revision');
   app.reference = async (spaceId, itemId, versionId) => {

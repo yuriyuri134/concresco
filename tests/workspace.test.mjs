@@ -643,3 +643,38 @@ test('local trusted browser session unlocks loopback API without weakening MCP o
   assert.equal(strictIndex.headers.get('set-cookie'), null);
   assert.equal((await fetch(strictRunning.origin + '/api/v1/workspace')).status, 401);
 });
+
+import '../src/objects.js';
+import '../src/inquiry.js';
+
+test('one decision changes both placements in a space and keeps the old version readable',async t=>{
+ const {directory}=await temporary(t);
+ const ws=createWorkspace(await openStore(directory));
+ const {revision}=await ws.import(owner,initialRevision,fixture());
+ const read=async()=>globalThis.ObjectSpace.placements((await ws.snapshot(owner)).state);
+ const [row]=await read();
+ assert.deepEqual(row.parts,['产品与架构','问题与研究']);
+ assert.equal(row.version,'architecture-v1');
+ await ws.decide(owner,revision,{proposalId:row.pending[0],status:'adopted'});
+ const [after]=await read();
+ assert.deepEqual(after.parts,row.parts);
+ assert.equal(after.version,'architecture-v2');
+ const {state}=await ws.snapshot(owner);
+ assert.equal(state.items.find(i=>i.id===row.itemId).versions[0].title,row.title);
+});
+
+test('one finite explorer handles observations, loops, chained actions and invalid targets',()=>{
+ const {explore,lamps,spaces}=globalThis.Inquiry;
+ const m=spaces();
+ assert.equal(explore(m).different,false);
+ m.enabled[1]=true;
+ assert.deepEqual(explore(m).path.map(p=>p.via),[null,0,1]);
+ m.rows[0][1]='甲';
+ assert.equal(explore(m).path.length,1);
+ const l=lamps();
+ assert.equal(explore(l).path.length,2);
+ l.enabled[1]=false;
+ assert.equal(explore(l).different,false);
+ l.rows[0][2]=20;
+ assert.throws(()=>explore(l));
+});

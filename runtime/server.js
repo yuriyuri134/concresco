@@ -17,7 +17,9 @@ const browserSessionCookie = 'concresco_local_session';
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/src/style.css', ['src/style.css', 'text/css; charset=utf-8']],
-  ...['data-table.js', 'domain.js', 'browser-workspace.js', 'app.js'].map(file =>
+  ['/studio.html', ['studio.html', 'text/html; charset=utf-8']],
+  ['/src/studio.css', ['src/studio.css', 'text/css; charset=utf-8']],
+  ...['objects.js', 'inquiry.js', 'studio.js', 'data-table.js', 'domain.js', 'browser-workspace.js', 'app.js'].map(file =>
     ['/src/' + file, ['src/' + file, 'text/javascript; charset=utf-8']])
 ]);
 
