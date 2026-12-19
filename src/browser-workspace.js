@@ -13,7 +13,8 @@
   async function request(path, data) {
     const response = await fetch('/api/v1' + path, {
       method: data === undefined ? 'GET' : 'POST',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      credentials: 'same-origin',
       body: data === undefined ? undefined : JSON.stringify(data),
       cache: 'no-store',
       redirect: 'error'
@@ -30,7 +31,7 @@
       app.revision = result.revision;
       app.dirty = false;
       try {
-        sessionStorage.setItem('concresco.runtime.credential', token);
+        if (token) sessionStorage.setItem('concresco.runtime.credential', token);
       } catch {}
       return result.state;
     } catch (error) {

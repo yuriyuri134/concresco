@@ -14,7 +14,7 @@ test('browser creates a research record, reloads after restart, and reviews an M
   { timeout: 40_000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'concresco-browser-'));
     const paths = { directory: join(root, 'data'), access: join(root, 'access') };
-    let running = await startServer({ ...paths, port: 0 });
+    let running = await startServer({ ...paths, port: 0, localActor: 'browser-owner' });
     const stop = async () => new Promise(resolve => {
       running.server.close(resolve);
       running.server.closeAllConnections();
@@ -31,8 +31,6 @@ test('browser creates a research record, reloads after restart, and reviews an M
       const page = await browser.newPage();
       page.on('pageerror', error => errors.push(error.message));
       await page.goto(running.origin);
-      await page.getByLabel('工作区凭据').fill(owner);
-      await page.getByRole('button', { name: '连接', exact: true }).click();
       await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
       return page;
     }
@@ -50,7 +48,7 @@ test('browser creates a research record, reloads after restart, and reviews an M
     assert.equal((await api.record(record.id)).record.versions[0].author, 'browser-owner');
     await page.close();
     await stop();
-    running = await startServer({ ...paths, port: 0 });
+    running = await startServer({ ...paths, port: 0, localActor: 'browser-owner' });
     api = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: owner });
     page = await open();
 
@@ -81,7 +79,7 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
   { timeout: 40_000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'concresco-browser-conflict-'));
     const paths = { directory: join(root, 'data'), access: join(root, 'access') };
-    const running = await startServer({ ...paths, port: 0 });
+    const running = await startServer({ ...paths, port: 0, localActor: 'browser-owner' });
     t.after(async () => {
       await new Promise(resolve => {
         running.server.close(resolve);
@@ -101,8 +99,6 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(running.origin);
-    await page.getByLabel('工作区凭据').fill(owner);
-    await page.getByRole('button', { name: '连接', exact: true }).click();
     await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
 
     await agentApi.createRecord(seeded.revision, {
@@ -183,7 +179,7 @@ test('home surfaces sibling proposals, pinned replies and independent synthesis 
   {timeout: 45000}, async t => {
     const root = await mkdtemp(join(tmpdir(), 'concresco-discussion-'));
     const access = join(root, 'access');
-    const running = await startServer({directory: join(root, 'data'), access, port: 0});
+    const running = await startServer({directory: join(root, 'data'), access, port: 0, localActor: 'test-editor'});
     t.after(async () => {
       await new Promise(resolve => {running.server.close(resolve); running.server.closeAllConnections();});
       await rm(root, {recursive: true, force: true});
@@ -209,8 +205,6 @@ test('home surfaces sibling proposals, pinned replies and independent synthesis 
       document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('dialog[open],main')]
         .every(el=>el.scrollWidth<=el.clientWidth+1)),true);
     await page.goto(running.origin);
-    await page.getByLabel('工作区凭据').fill(token);
-    await button('连接').click();
     await button('并排对照 · 2').click();
     await page.locator('.candidate').filter({hasText:'第二个候选'}).getByText('写回应').click();
     await button('引用选中文字').click();
@@ -298,8 +292,6 @@ test('read an account, follow an exact source, challenge a step and revisit it',
   page.on('pageerror',e=>errors.push(e.message));
   const click=name=>page.getByRole('button',{name,exact:true}).click();
   await page.goto(running.origin);
-  await page.getByLabel('工作区凭据').fill(token);
-  await click('连接');
   await click('阅读 2 个转折 →');
   await page.getByLabel('切换叙述').selectOption('1');
   await click('乙');
@@ -334,4 +326,26 @@ test('read an account, follow an exact source, challenge a step and revisit it',
   await click('阅读发展脉络 →');
   assert.equal(await page.locator('h1').textContent(),'从研究到实践');
   assert.deepEqual(errors,[]);
+});
+
+test('browser prompts for bearer credential when localBrowser is disabled', { timeout: 30_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'concresco-browser-token-'));
+  const access = join(root, 'access');
+  const running = await startServer({ directory: join(root, 'data'), access, port: 0, localBrowser: false });
+  t.after(async () => {
+    await new Promise(resolve => { running.server.close(resolve); running.server.closeAllConnections(); });
+    await rm(root, { recursive: true, force: true });
+  });
+  const owner = await createCredential(access, 'strict-browser-owner', allScopes);
+  const browser = await chromium.launch({ channel: process.env.CONCRESCO_BROWSER_CHANNEL || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto(running.origin);
+  await page.getByLabel('工作区凭据').waitFor({ state: 'visible' });
+  await page.getByLabel('工作区凭据').fill(owner);
+  await page.getByRole('button', { name: '连接', exact: true }).click();
+  await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
+  assert.deepEqual(errors, []);
 });

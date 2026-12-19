@@ -1,17 +1,19 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
-import { authenticate, runtimePaths } from './access.js';
+import { allScopes, authenticate, runtimePaths } from './access.js';
 import { createMcpServer } from './mcp.js';
 import { githubPublications } from './publication.js';
 import { openStore, WorkspaceError } from './store.js';
 import { createWorkspace } from './workspace.js';
 
 const maxBody = 16 * 1024 * 1024;
+const browserSessionCookie = 'concresco_local_session';
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/src/style.css', ['src/style.css', 'text/css; charset=utf-8']],
@@ -111,7 +113,30 @@ async function api(workspace, actor, request, url) {
   throw new WorkspaceError(404, 'not_found', 'Unknown application endpoint.');
 }
 
-export async function startServer({ directory, access, port = 8000, publicRepo, publications } = {}) {
+function parseCookie(header, name) {
+  if (typeof header !== 'string') return '';
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return '';
+}
+
+export async function startServer({
+  directory, access, port = 8000, publicRepo, publications,
+  localBrowser = process.env.CONCRESCO_REQUIRE_BROWSER_TOKEN !== '1',
+  localActor = process.env.CONCRESCO_LOCAL_ACTOR || '本地参与者'
+} = {}) {
+  const browserActor = typeof localActor === 'string' && localActor.trim() && localActor.length <= 80
+    ? localActor.trim()
+    : '本地参与者';
+  const browserSession = localBrowser ? randomBytes(32).toString('base64url') : null;
+  function hasValidBrowserSession(request) {
+    if (!browserSession) return false;
+    const value = parseCookie(request.headers.cookie, browserSessionCookie);
+    if (value.length !== browserSession.length) return false;
+    return timingSafeEqual(Buffer.from(value), Buffer.from(browserSession));
+  }
   const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
   const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
   const identity = new AsyncLocalStorage();
@@ -130,7 +155,18 @@ export async function startServer({ directory, access, port = 8000, publicRepo, 
       response.setHeader('Content-Security-Policy',
         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'");
       if (url.pathname.startsWith('/api/v1/') || url.pathname === '/mcp') {
-        const actor = await authenticate(access, request.headers.authorization);
+        let actor;
+        if (url.pathname === '/mcp' || request.headers.authorization) {
+          actor = await authenticate(access, request.headers.authorization);
+        } else if (hasValidBrowserSession(request)) {
+          const fetchSite = request.headers['sec-fetch-site'];
+          if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+            throw new WorkspaceError(403, 'invalid_origin', 'Cross-site requests are not allowed.');
+          }
+          actor = { id: browserActor, scopes: allScopes };
+        } else {
+          actor = await authenticate(access, undefined);
+        }
         if (url.pathname === '/mcp') {
           if (Number(request.headers['content-length']) > maxBody) {
             throw new WorkspaceError(413, 'request_too_large', 'MCP request exceeds 16 MiB.');
@@ -144,6 +180,10 @@ export async function startServer({ directory, access, port = 8000, publicRepo, 
       const asset = assets.get(url.pathname);
       if (request.method !== 'GET' || !asset) throw new WorkspaceError(404, 'not_found', 'No such page.');
       const [file, type] = asset;
+      if (url.pathname === '/' && browserSession) {
+        response.setHeader('Set-Cookie',
+          browserSessionCookie + '=' + browserSession + '; HttpOnly; SameSite=Strict; Path=/api/v1');
+      }
       response.setHeader('Content-Type', type);
       response.end(await readFile(new URL('../' + file, import.meta.url)));
     } catch (error) {

@@ -7,8 +7,8 @@ An open environment for collective creation and evolution.
 ## Run
 
 - Node.js 22+, Git, and GitHub CLI for pull request operations. Run `npm ci`.
-- Run `npm run --silent workspace -- credential OWNER owner` once to issue a local owner credential. The command prints the token once. Keep it in your password manager or agent secret store.
-- Run `npm start`, open [the local workspace](http://127.0.0.1:8000/), and enter the owner credential.
+- Run `npm start` and open [the local workspace](http://127.0.0.1:8000/). Local browser mode enters the workspace directly via a per-process `HttpOnly; SameSite=Strict` loopback cookie (no manual token required in the browser). Set `CONCRESCO_LOCAL_ACTOR` to customize the local browser participant name (defaults to `本地参与者`), or set `CONCRESCO_REQUIRE_BROWSER_TOKEN=1` to require entering a bearer credential in the browser.
+- Run `npm run --silent workspace -- credential AGENT read,propose` (or `owner`) to issue scoped credentials for CLI and MCP clients. Each command prints the token once. Keep it in your password manager or agent secret store.
 - The service uses `~/.concresco/workspaces/default` by default. Set `CONCRESCO_WORKSPACE` to select another directory, `CONCRESCO_ACCESS` to override its separate credential directory, and `CONCRESCO_PORT` to change the loopback port.
 - `npm test` covers table calculations, migration, persistence, concurrency, API/CLI, both MCP transports, and the Git bridge. Run `npx playwright install chromium` then `npm run test:browser` for the browser acceptance test. A local Chrome installation can be selected with `CONCRESCO_BROWSER_CHANNEL=chrome`.
 - `npm run build` generates `dist/Concresco.html`, a standalone browser prototype. The file uses origin-local browser storage so that an existing standalone copy can still be opened and exported.
@@ -21,7 +21,7 @@ Set `CONCRESCO_TOKEN` in the process environment for CLI and MCP clients, and se
 
 ### API and MCP
 
-The application API is under `/api/v1`. All data requests require a scoped bearer credential. Use `GET /workspace` (under that prefix) to get the workspace revision, `GET /records?q=...` to search, and `GET /records/{id}` to read a record. The write API takes a JSON object with `revision` and `data`. Responses report stale revisions with HTTP 409.
+The application API is under `/api/v1`. CLI, MCP, and non-browser clients always require a scoped bearer credential; the local loopback browser uses the per-process `HttpOnly; SameSite=Strict` session cookie unless `CONCRESCO_REQUIRE_BROWSER_TOKEN=1` is set. Use `GET /workspace` (under that prefix) to get the workspace revision, `GET /records?q=...` to search, and `GET /records/{id}` to read a record. The write API takes a JSON object with `revision` and `data`. Responses report stale revisions with HTTP 409.
 
 - Local agents can launch `node runtime/mcp.js` as an MCP stdio server. Set their own `CONCRESCO_URL` and `CONCRESCO_TOKEN` in the launch environment. The local Concresco service must be running.
 - Independently running clients on the same machine can connect to `http://127.0.0.1:8000/mcp` over Streamable HTTP with their own bearer token. The starter tools cover workspace overview and history, search, reading records and spaces, listing and creating relationships, creating and branching records, creating spaces, adding and removing references, running bounded table calculations (`summary` and `multiplier`), and contribution comparison and decisions. Resources expose and list the workspace overview, history, schemas, record histories, and space structure; prompts provide `enter_workspace` and `research_topic` without imposing a fixed workflow.

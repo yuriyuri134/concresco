@@ -581,3 +581,65 @@ test('MCP journey provenance, branching, pinned sources and scope',async t=>{
   assert.deepEqual(data.journeys.map(r=>r.adoptedIn),[[],['concresco']]);
   assert.equal((await call('workspace_overview')).structuredContent.journeyCount,2);
 });
+
+test('local trusted browser session unlocks loopback API without weakening MCP or explicit bearer scopes', async t => {
+  const paths = await temporary(t);
+  const running = await startServer({ ...paths, port: 0, localBrowser: true, localActor: 'local-browser-user' });
+  t.after(() => new Promise(resolve => { running.server.close(resolve); running.server.closeAllConnections(); }));
+  const readToken = await createCredential(paths.access, 'strict-reader', ['read']);
+
+  assert.equal((await fetch(running.origin + '/api/v1/workspace')).status, 401);
+
+  const indexRes = await fetch(running.origin + '/');
+  assert.equal(indexRes.status, 200);
+  const setCookie = indexRes.headers.get('set-cookie') || '';
+  assert.match(setCookie, /^concresco_local_session=[^;]+;/);
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /SameSite=Strict/i);
+  assert.match(setCookie, /Path=\/api\/v1/i);
+  const cookie = setCookie.split(';')[0];
+
+  const workspaceRes = await fetch(running.origin + '/api/v1/workspace', { headers: { Cookie: cookie } });
+  assert.equal(workspaceRes.status, 200);
+  const initial = await workspaceRes.json();
+
+  const createRes = await fetch(running.origin + '/api/v1/records', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+    body: JSON.stringify({ revision: initial.revision, data: mainRecord })
+  });
+  assert.equal(createRes.status, 200);
+  const created = await createRes.json();
+  const readBack = await (await fetch(running.origin + '/api/v1/records/' + encodeURIComponent(created.id), {
+    headers: { Cookie: cookie }
+  })).json();
+  assert.equal(readBack.record.versions[0].author, 'local-browser-user');
+
+  assert.equal((await fetch(running.origin + '/api/v1/workspace', {
+    headers: { Cookie: cookie, 'Sec-Fetch-Site': 'cross-site' }
+  })).status, 403);
+  assert.equal((await fetch(running.origin + '/api/v1/workspace', {
+    headers: { Cookie: cookie, Origin: 'http://evil.example' }
+  })).status, 403);
+
+  assert.equal((await fetch(running.origin + '/mcp', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  })).status, 401);
+
+  const escalated = await fetch(running.origin + '/api/v1/records', {
+    method: 'POST',
+    headers: { Cookie: cookie, Authorization: 'Bearer ' + readToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: created.revision, data: mainRecord })
+  });
+  assert.equal(escalated.status, 403);
+  assert.equal((await escalated.json()).error, 'forbidden');
+
+  const strictPaths = await temporary(t);
+  const strictRunning = await startServer({ ...strictPaths, port: 0, localBrowser: false });
+  t.after(() => new Promise(resolve => { strictRunning.server.close(resolve); strictRunning.server.closeAllConnections(); }));
+  const strictIndex = await fetch(strictRunning.origin + '/');
+  assert.equal(strictIndex.headers.get('set-cookie'), null);
+  assert.equal((await fetch(strictRunning.origin + '/api/v1/workspace')).status, 401);
+});
