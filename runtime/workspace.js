@@ -19,7 +19,7 @@ const reason = z.string().max(3000);
 const compositionInput=z.object({
   featured:z.boolean(),
   basis:z.array(z.object({itemId:id,versionId:id}).strict()).max(64),
-  views:z.array(z.object({itemId:id,mode:z.enum(['part','trend','bars','model'])}).strict()).max(32)
+  views:z.array(z.object({itemId:id,mode:z.enum(['part','trend','bars','model','path','compare','balance','exchange','rank'])}).strict()).max(32)
 }).strict().optional();
 export const recordInput = z.object({
   composition:compositionInput,

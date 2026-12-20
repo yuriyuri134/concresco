@@ -450,3 +450,48 @@ button.brand{padding:0;border:0}
 .reader .native-table tr>:first-child{position:sticky;left:0;background:#f4f8f3;z-index:1}
 .reader .native-table thead tr>:first-child{z-index:2}
 @media(max-width:680px){.relay-flow{grid-template-columns:minmax(0,1fr);gap:4px}.relay-bar span{width:43%}.relay .fm-slider-top{font-size:13px}.relay-sums{grid-template-columns:repeat(2,minmax(0,1fr))}.relay-sums strong{font-size:19px}.relay-track{font-size:13px}.relay .native-table td:first-child{min-width:125px;white-space:normal}}
+
+/* Shared reading surfaces for adopted questions, accounts and networks. */
+#inside-object{font-size:13px;max-width:270px;min-width:0;padding:8px 12px;border-radius:8px}
+#object-matches:not(:empty){max-height:45vh;overflow:auto;padding:12px 18px;background:#f4f7f2}
+#object-matches a,#object-matches small{display:block;padding:5px 0}
+#object-matches small{color:#536b60;font-weight:400}
+.lens-book{margin:20px 0 28px;font-variant-numeric:tabular-nums}
+.lens-book summary{font-size:13px;color:var(--pine)}
+.lens-tabs{display:flex;gap:4px 8px;flex-wrap:wrap;margin:14px 0 0}
+.lens-tabs button{font-size:13px;padding:7px 11px;background:transparent;border:1px solid #d4e1d8;border-radius:6px;color:#365948}
+.lens-tabs:first-child{border-bottom:1px solid #c9d9cd;gap:2px}
+.lens-tabs:first-child button{font-weight:600;font-size:15px;border:0;border-radius:6px 6px 0 0;padding:10px 12px}
+.lens-tabs button[aria-pressed=true],.lens-tabs button:hover{background:#245945;color:white}
+.lens-lead{display:flex;align-items:baseline;justify-content:space-between;gap:16px;background:#eef5ef;padding:16px 18px}
+.lens-lead p,.lens-steps p{margin:0;line-height:1.8}.lens-lead a,.lens-source{color:#185a46;text-decoration:underline;text-underline-offset:3px;font-size:13px;flex-shrink:0}
+.lens-steps>div{display:grid;grid-template-columns:36px 1fr;padding:13px 0;border-bottom:1px solid #dce5da}
+.lens-steps small{font:italic 18px Georgia;color:#a07332}
+.lens-steps a{font-weight:600;color:#185a46}.lens-steps p{font-size:14px;color:#425349;margin-top:3px}
+.lens-sheet{margin:12px 0;padding:14px 16px;border:1px solid #dce6dd;border-radius:10px}
+.lens-sheet>p{font-size:14px;line-height:1.7;margin:0 0 8px;color:#45584c}
+.lens-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 0;scroll-margin-top:78px}
+.lens-controls label{display:flex;align-items:center;gap:5px;max-width:100%;font-size:13px}
+.lens-controls select{min-width:0;width:auto;max-width:100%;font-size:14px;padding:6px 8px}
+.lens-controls small{margin-left:auto;color:#546c60}
+.lens-row{display:grid;grid-template-columns:minmax(110px,1.55fr) 1.3fr repeat(3,1fr);align-items:center;gap:6px;padding:6px 2px;border-bottom:1px solid #e5ebe6;text-align:right;font-size:13px}
+.lens-row span:first-child{text-align:left}.lens-row svg{width:100%;height:24px;color:#418261}
+.lens-row.legend{font-size:12px;color:#52685a}.lens-row.sum{background:#eff6ee;font-weight:600}
+.lens-row.legend span:nth-child(2){text-align:center}
+.lens-source{display:inline-block;margin:13px 0 2px}
+.lens-sheet .lens-foot{font-size:12px;margin:12px 0 0}
+.lens-bar{display:block;background:#e9eee9;height:8px}.lens-bar b{display:block;background:#397d64;height:100%;border-radius:2px}.lens-bar b.negative{background:#bb793d}
+.lens-exchange{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:25px}
+.lens-exchange h4{margin:14px 0 6px}
+.lens-exchange section>div,.lens-exchange button,.lens-rank button{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:7px;padding:6px 0;border:0;border-bottom:1px solid #e2ebe3;width:100%;background:transparent;text-align:left;font-size:13px;border-radius:0}
+.lens-exchange button,.lens-rank button{color:var(--pine)}.lens-exchange button:hover,.lens-rank button:hover,.lens-rank button[aria-pressed=true]{background:#edf5ee}
+.lens-exchange .lens-bar{width:100%;height:5px}.lens-rank button .lens-bar{flex:1}
+.lens-rank button span{width:42%}.lens-rank button>b{text-align:right;min-width:76px}
+.lens-book details{padding:8px 0}
+@media(max-width:720px){
+.lens-row{grid-template-columns:1.2fr repeat(3,minmax(0,1fr));font-size:12px;gap:4px}
+.lens-row>:nth-child(2){display:none}.lens-sheet{padding:10px 6px}.lens-lead{display:block;padding:12px}
+.lens-exchange{grid-template-columns:1fr}.lens-tabs:first-child button{font-size:13px;padding:8px}
+.lens-controls small{margin-left:0}.lens-controls label{max-width:95%}
+#inside-object{order:3;max-width:none;width:100%}
+}

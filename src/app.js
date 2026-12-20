@@ -560,14 +560,100 @@ const ObjectReading=(()=>{
       ${link(s,active.itemId,'查原表与出处 ↗')}
     </section>`;
   }
+  const lensModes=['path','compare','balance','exchange','rank'];
+  // Keep every lens on adopted, editable versions. The URL only records the reading position.
+  function overview(s,c,views){
+    const q=new URLSearchParams(location.hash.slice(1)),get=t=>c.adopted.get(t.itemId);
+    const paths=views.filter(t=>t.mode==='path'&&get(t));
+    const selected=paths.find(t=>t.itemId===q.get('lens'))||paths[0];
+    const article=selected?get(selected):c.here;
+    const attached=article.composition?.views||[];
+    const panels=attached.filter(t=>t.mode!=='path'&&lensModes.includes(t.mode)&&get(t)?.payload?.type==='table');
+    if(!paths.length&&!panels.length)return '';
+    const steps=attached.filter(t=>t.mode==='part'&&get(t));
+    const current=panels.find(t=>t.itemId===q.get('sheet'))||panels[0];
+    const el=(key,entries,chosen,label)=>`<label>${h(label)}<select data-look="${key}">${entries.map(([id,name])=>
+      `<option value="${h(id)}" ${id===chosen?'selected':''}>${h(name)}</option>`).join('')}</select></label>`;
+    const tabs=(key,list,sel)=>`<div class="lens-tabs">${list.map(t=>`<button data-look="${key}" value="${h(t.itemId)}" aria-pressed="${t===sel}">${h(get(t).title)}</button>`).join('')}</div>`;
+    const num=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:3});
+    const delta=n=>(n>0.0005?'+':'')+num(Math.abs(n)<.0005?0:n);
+    const err='<p>数据格式已变化，请检查表头、首列名称和数值列。</p>';
+    const options=keys=>keys.map(k=>[k,k]);
+    function series(p,balanced){
+      const years=p.rows.map(r=>String(r[0])),cols=p.columns.slice(1);
+      const i=years.includes(q.get('to'))?years.indexOf(q.get('to')):years.length-1;
+      const j=years.includes(q.get('from'))?years.indexOf(q.get('from')):Math.max(0,i-1);
+      const a=p.rows[j],b=p.rows[i];
+      const scale=Math.max(1e-9,...b.slice(2).map(Math.abs));
+      const cell=(col,k)=>{
+        const x=a[k+1],y=b[k+1],w=100*Math.abs(y)/scale;
+        const glyph=balanced&&k>0?`<i class="lens-bar"><b class="${y<0?'negative':''}" style="width:${w}%"></b></i>`:spark(p.rows.map(r=>r[k+1]),i);
+        return `<div class="lens-row ${balanced&&!k?'sum':''}"><span>${h(col.name)}</span>${glyph}<span>${num(x)}</span><b>${num(y)}</b><span>${delta(y-x)}</span></div>`;
+      };
+      const gap=r=>r[1]-r.slice(2).reduce((x,y)=>x+y,0);
+      return `<div class="lens-controls">${el('from',options(years),years[j],'对照') }${el('to',options(years),years[i],'观察')}
+      <button class="small" data-look="swap">互换</button><small>${h(p.columns[0].name)}</small></div>
+      <div class="lens-row legend"><span>项目</span><span>${balanced?'分项绝对值':'走势'}</span><span>${h(years[j])}</span><span>${h(years[i])}</span><span>相差</span></div>
+      ${cols.map(cell).join('')}
+      ${balanced?`<p class="lens-foot">总额减去各分项之和　${h(years[j])} 为 ${num(gap(a))}，${h(years[i])} 为 ${num(gap(b))}。负项按符号计入。</p>`:''}`;
+    }
+    function rank(p){
+      const labels=p.rows.map(r=>r[0]),axes=p.columns.slice(1).map(c=>c.name);
+      const axis=axes.includes(q.get('axis'))?q.get('axis'):axes[0],k=axes.indexOf(axis)+1;
+      const order=p.rows.slice().sort((a,b)=>b[k]-a[k]);
+      const a=p.rows.find(r=>r[0]===q.get('a'))||order[0];
+      const b=p.rows.find(r=>r[0]===q.get('b'))||order[1]||order[0];
+      const max=Math.max(...order.map(r=>Math.abs(r[k])),1e-12);
+      const bar=r=>`<button data-look="a" value="${h(r[0])}" aria-pressed="${r===a}"><span>${order.indexOf(r)+1}　${h(r[0])}</span><i class="lens-bar"><b class="${r[k]<0?'negative':''}" style="width:${100*Math.abs(r[k])/max}%"></b></i><b>${num(r[k])}</b></button>`;
+      return `<div class="lens-controls">${el('axis',options(axes),axis,'按指标排序')}</div>
+        <div class="lens-rank">${order.slice(0,5).map(bar).join('')}<details><summary>完整排名 · ${order.length} 项</summary>${order.slice(5).map(bar).join('')}</details></div>
+        <div class="lens-controls">${el('a',options(labels),a[0],'甲') }${el('b',options(labels),b[0],'乙')}</div>
+        <div class="lens-row legend"><span>项目</span><span></span><span>甲</span><span>乙</span><span>甲 − 乙</span></div>
+        ${axes.map((name,l)=>`<div class="lens-row ${name===axis?'sum':''}"><span>${h(name)}</span><span></span><b>${num(a[l+1])}</b><span>${num(b[l+1])}</span><span>${delta(a[l+1]-b[l+1])}</span></div>`).join('')}`;
+    }
+    function exchange(p){
+      const keys=p.rows.map(r=>r[0]),cols=p.columns.slice(1).map(col=>col.name);
+      let n=0;while(n<keys.length&&n<cols.length&&keys[n]===cols[n])n++;
+      if(!n)return err;
+      const labels=keys.slice(0,n),k=Math.max(0,labels.indexOf(q.get('node')));
+      const half=column=>{
+        const data=(column?keys:cols).map((key,i)=>({key,value:column?p.rows[i][k+1]:p.rows[k][i+1]}));
+        const pairs=data.slice(0,n).sort((a,b)=>Math.abs(b.value)-Math.abs(a.value));
+        const max=Math.max(Math.abs(pairs[0].value),1e-12);
+        const edge=r=>`<button data-look="node" value="${h(r.key)}"><span>${r.key===labels[k]?'↻ ':''}${h(r.key)}</span>
+          <b>${num(r.value)}</b><i class="lens-bar"><b class="${r.value<0?'negative':''}" style="width:${100*Math.abs(r.value)/max}%"></b></i></button>`;
+        return `<section><h4>${column?'按列读 · 投入来自哪里':'按行读 · 流向什么地方'}</h4>
+          ${data.slice(n).map(r=>`<div><span>${h(r.key)}</span><b>${num(r.value)}</b></div>`).join('')}
+          <h4>${column?'主要来源':'主要去向'}</h4>${pairs.slice(0,6).map(edge).join('')}
+          <details><summary>其余 ${n-6>0?n-6:0} 项</summary>${pairs.slice(6).map(edge).join('')}</details></section>`;
+      };
+      return `<div class="lens-controls">${el('node',options(labels),labels[k],'当前位置')}<small>${h(p.columns[0].name)}</small></div>
+        <div class="lens-exchange">${half(true)}${half(false)}</div><small>点任意来源或去向，换到它的位置继续读。↻ 表示同一分类内部。</small>`;
+    }
+    function sheet(t){
+      const v=get(t),p=v.payload;
+      const ok=p.rows.length&&p.columns.length>1&&p.columns.slice(1).every(c=>c.type==='number')&&new Set(p.rows.map(r=>String(r[0]))).size===p.rows.length;
+      const table=!ok?err:t.mode==='exchange'?exchange(p):t.mode==='rank'?rank(p):series(p,t.mode==='balance');
+      return `<div class="lens-sheet"><p>${h(v.body.split('\n')[0])}</p>${table}
+        ${link(s,t.itemId,'核对原表、口径与来源 ↗','lens-source')}</div>`;
+    }
+    return `<section class="lens-book" aria-label="整体与问题">
+      ${selected?`${tabs('lens',paths,selected)}<div class="lens-lead"><p>${h(article.body.split('\n')[0])}</p>${link(s,selected.itemId,'展开这条线索 ↗')}</div>`:''}
+      ${panels.length>1?tabs('sheet',panels,current):''}${current?sheet(current):''}
+      ${selected&&steps.length?`<div class="lens-steps">${steps.map((t,i)=>`<div><small>${String(i+1).padStart(2,'0')}</small>
+        <div>${link(s,t.itemId)}<p>${h(short(get(t).body.split('\n')[0],115))}</p></div></div>`).join('')}</div>`:''}
+    </section>`;
+  }
+
+
   function panels(s,c){
     const views=c.here.composition?.views||[];
     const get=t=>c.adopted.get(t.itemId);
     const tables=views.filter(t=>['trend','bars'].includes(t.mode)&&get(t)?.payload?.type==='table');
     const parts=views.filter(t=>t.mode==='part'&&get(t));
     const model=views.find(t=>t.mode==='model'&&get(t)?.payload?.type==='formula-model');
-    const missing=views.filter(t=>t!==model&&!parts.includes(t)&&!tables.includes(t));
-    return charts(s,c,tables)+(parts.length?`<section class="depth-parts"><h3>展开内部构成</h3>${parts.map((t,i)=>
+    const missing=views.filter(t=>t!==model&&!parts.includes(t)&&!tables.includes(t)&&!(lensModes.includes(t.mode)&&(t.mode==='path'?get(t):get(t)?.payload?.type==='table')));
+    return overview(s,c,views)+charts(s,c,tables)+(parts.length?`<section class="depth-parts"><h3>展开内部构成</h3>${parts.map((t,i)=>
       `<div><b>${String(i+1).padStart(2,'0')}</b><span>${link(s,t.itemId)}<small>${h(short(get(t).body.split('\n')[0],102))}</small></span></div>`).join('')}</section>`:'')+
       (model?`<div class="depth-lab"><p>${link(s,model.itemId,'打开模型与假设 ↗')}</p>${ConcrescoViews.renderFormulaWorkspace(model.itemId,get(model).id,get(model).payload,state,s)}</div>`:'')+
       (missing.length?`<p class="notice warn">${missing.length} 项构成已移出或类型变化，请重新编排。</p>`:'');
@@ -581,7 +667,7 @@ const ObjectReading=(()=>{
       const x=idx.adopted.get(id),type=x?.payload?.type;
       const mode=old.views.find(r=>r.itemId===id)?.mode;
       const prior=old.basis.find(r=>r.itemId===id);
-      const options=[['','不展示'],['part','组成部分'],...(type==='table'?[['trend','分列走势'],['bars','同单位条形图']]:[]),
+      const options=[['','不展示'],['part','组成部分'],['path','问题入口'],...(type==='table'?[['trend','分列走势'],['bars','同单位条形图'],['compare','双期对照'],['balance','总额与分项'],['exchange','投入与去向'],['rank','排名与比较']]:[]),
         ...(type==='formula-model'&&v.payload?.type!=='formula-model'?[['model','嵌入试算']]:[])];
       return `<div class="depth-choice">
         <span>${h(x?.title||first(id)?.title)} ${x?numberOf(id,x.id):'已移出'}</span>
@@ -593,7 +679,7 @@ const ObjectReading=(()=>{
       ${field('当前判断或说明','body',v.body,'textarea','maxlength="50000" style="min-height:140px"')}
       <label><input type="checkbox" name="featured" ${old.featured?'checked':''}> 采用后在本空间首页展示首段</label>
       <details><summary>选择构成、表格、试算和判断依据</summary>
-      <p class="subtitle">展示跟随空间采用的版本。依据会固定到提交时的采用版本。条形图请选同单位数据。每页可嵌入一个试算。</p>${rows}</details>
+      <p class="subtitle">展示跟随空间采用的版本。依据会固定到提交时的采用版本。条形图请选同单位数据。每页可嵌入一个试算。问题入口展开该记录的首段、构成和对照表。双期对照用首列作时间，总额与分项用第二列作总数。排名用首列作名称。投入与去向用相同顺序的行列名，附加指标排在方阵后。</p>${rows}</details>
       ${refresh?'<label class="notice"><input type="checkbox" name="checked" required> 已核对变化，按当前勾选的依据重新提交</label>':''}
       ${field('修订说明','reason','','textarea','required maxlength="3000"') }`,submitFoot('提交并比较'),async form=>{
         const views=[],basis=[];
@@ -625,7 +711,7 @@ const ObjectReading=(()=>{
   function description(v){
     const x=v.composition;
     if(!x)return '';
-    const labels={part:'组成',bars:'条形图',trend:'走势',model:'试算'};
+    const labels={part:'组成',bars:'条形图',trend:'走势',model:'试算',path:'问题入口',compare:'双期对照',balance:'总额与分项',exchange:'投入与去向',rank:'排名与比较'};
     return ['','首页展示 '+(x.featured?'是':'否'),...x.views.map(r=>labels[r.mode]+' · '+(first(r.itemId)?.title||r.itemId)),
       ...x.basis.map(r=>'依据 · '+(version(r.itemId,r.versionId)?.title||r.itemId)+' '+numberOf(r.itemId,r.versionId))].join('\n');
   }
@@ -659,6 +745,43 @@ function readUrl(s,id='',part='',year=''){
 function readLink(s,id,label,part='',cls='',year=''){
   return `<a class="${cls}" href="${h(readUrl(s,id,part,year))}">${label}</a>`;
 }
+// Navigate the object without losing the adopted section or rewriting its records.
+function moveLens(control){
+  if(tab!=='read'||!control)return;
+  const key=control.dataset.look,box=control.closest('.lens-book');
+  if(!box)return;
+  const args=new URLSearchParams(location.hash.slice(1));
+  if(key==='lens')for(const k of ['sheet','node','a','b','axis','from','to'])args.delete(k);
+  if(key==='swap'){
+    args.set('from',box.querySelector('[data-look=to]').value);
+    args.set('to',box.querySelector('[data-look=from]').value);
+  }else args.set(key,control.value);
+  const top=box.getBoundingClientRect().top;
+  const parent=control.closest('.lens-exchange,.lens-rank');
+  const pos=parent?box.querySelector('.lens-controls').getBoundingClientRect().top:0;
+  history.pushState(null,'','#'+args);
+  renderMain();
+  const fresh=document.querySelector('.lens-book');
+  if(parent&&pos<65)fresh.querySelector('.lens-controls')?.scrollIntoView({block:'start'});
+  else window.scrollBy(0,fresh.getBoundingClientRect().top-top);
+  if(control.tagName==='SELECT')Array.from(fresh.querySelectorAll('select')).find(e=>e.dataset.look===key)?.focus({preventScroll:true});
+}
+document.addEventListener('click',e=>moveLens(e.target.closest('button[data-look]')));
+document.addEventListener('change',e=>moveLens(e.target.closest('select[data-look]')));
+document.addEventListener('input',e=>{
+  if(e.target.id!=='inside-object')return;
+  const q=e.target.value.trim().toLowerCase(),s=space(current);
+  const list=$('object-matches');
+  if(!q||!s){list.innerHTML='';return;}
+  const matches=s.refs.flatMap(({itemId,versionId})=>{
+    const v=version(itemId,versionId),p=v.payload;
+    const line=[v.title,...v.body.split('\n')].find(t=>t.toLowerCase().includes(q));
+    const row=!line&&p?.type==='table'?p.rows.find(r=>String(r[0]).toLowerCase().includes(q)):null;
+    if(!line&&!row)return [];
+    return [readLink(s,itemId,`<strong>${h(v.title)}</strong><small>${h(short(row?row.join(' · '):line===v.title?v.body.split('\n')[0]:line,110))}</small>`)];
+  });
+  list.innerHTML=`<small>本空间匹配 ${matches.length} 条</small>`+matches.join('');
+});
 function guideShelf(){
   const list=state.spaces.filter(hasGuide);
   if(!list.length)return '';
@@ -719,7 +842,7 @@ function readNetwork(s,c,front){
   const candidate=a=>a.entryId && a.members.length>1 &&
     a.members.every(id=>item(id)?.kind==='object') &&
     state.relations.some(r=>r.from!==r.to&&a.members.includes(r.from)&&a.members.includes(r.to));
-  const group=front?c.sections.find(candidate):candidate(c.active)?c.active:null;
+  const group=front?(c.here.composition?.views?.some(t=>t.mode==='path')?null:c.sections.find(candidate)):candidate(c.active)?c.active:null;
   if(!group)return '';
   const center=front?group.entryId:c.id;
   const name=id=>h(c.adopted.get(id).title);
@@ -772,7 +895,9 @@ function readPage(){
     :readComparison(s,c,pos.year);
   return `<div class="reader">
     <div class="read-top">${local('','⌂ '+s.name)}
+      <input type="search" autocomplete="off" id="inside-object" aria-label="在这个对象里找" placeholder="找问题、概念、数据或原文">
       <button class="small" data-act="read-space" data-id="${h(s.id)}">结构与记录 ↗</button></div>
+    <div id="object-matches" aria-live="polite"></div>
     ${pos.focus&&pos.focus!==id?'<p class="notice">原位置已移出导读，已回到起点。</p>':''}
     <details class="read-picker"><summary>换个视角 · ${h(active.name)}</summary>
       ${sections.map(a=>local(a.entryId||a.members[0],a.name,a.id)).join('')}
@@ -784,10 +909,10 @@ function readPage(){
       ${paths.length>1?`<div class="read-choices">也在${paths.filter(a=>a!==active).map(a=>local(id,a.name,a.id)).join('')}</div>`:''}
       ${prior?`<aside class="read-reply">${targetLink(prior.itemId,prior.versionId,'← 回到原判断')}<blockquote>${h(prior.quote||version(prior.itemId,prior.versionId)?.title)}</blockquote></aside>`:''}
       ${c.responses.map(r=>{const rv=r.versions[0];return `<aside class="read-reply"><b>${h(rv.replyTo.stance)}</b> · ${targetLink(r.id,rv.id,rv.title)}<p>${h(short(rv.body.split('\n')[0],175))}</p></aside>`;}).join('')}
-      ${ObjectReading.status(s,c,idx)}
+      ${front?'':ObjectReading.status(s,c,idx)}
       <div class="read-prose">${body}</div>
       ${ObjectReading.panels(s,c)}
-      ${front?ObjectReading.digest(s,idx):''}
+      ${front?ObjectReading.status(s,c,idx)+ObjectReading.digest(s,idx):''}
       ${readNetwork(s,c,front)}
       ${tool||''}
       ${sources}

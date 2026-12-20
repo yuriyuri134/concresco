@@ -223,7 +223,7 @@ function checkComposition(owner,version,lookup){
       seen.add(r.itemId);
       if(refs===c.basis){
         if(!other.versions.some(v=>v.id===r.versionId))throw Error('依据必须固定到已有版本。');
-      }else if(!['part','trend','bars','model'].includes(r.mode))throw Error('未知的呈现方式。');
+      }else if(!['part','trend','bars','model','path','compare','balance','exchange','rank'].includes(r.mode))throw Error('未知的呈现方式。');
     }
   }
   if(c.views.filter(r=>r.mode==='model').length>1||
