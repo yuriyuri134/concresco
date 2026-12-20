@@ -145,6 +145,7 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     await page.getByRole('button', { name: /Concresco 自身/ }).click();
     await page.getByRole('button', { name: '＋ 编辑结构草案' }).click();
     await page.getByRole('button', { name: '＋ 新部分' }).click();
+    await page.locator('#f-partEntry').selectOption('product');
     await page.getByLabel('为什么改变这一结构？').fill('验证结构提案与采用历史保护');
     await page.getByRole('button', { name: '提交结构提议' }).click();
     await page.getByRole('status').getByText('结构提议已提交，当前结构未改变。').waitFor();
@@ -172,6 +173,22 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     const afterUnlink = await ownerApi.snapshot();
     assert.equal(afterUnlink.state.spaces.find(s => s.id === 'concresco').refs.some(r => r.itemId === 'transfer'), false);
     assert.equal(afterUnlink.state.items.some(i => i.id === 'transfer'), true);
+    // Create a reading path through the structure editor on the product workspace.
+    await page.locator('.sidebar [data-act="home"]').click();
+    await page.locator('.read-shelf h2 a').first().click();
+    await page.locator('.reader').waitFor();
+    const pinned = concrescoSpace.refs.find(r => r.itemId === 'product').versionId;
+    const title = afterUnlink.state.items.find(i => i.id === 'product').versions.find(v => v.id === pinned).title;
+    assert.equal(await page.locator('.reader h1').textContent(), title);
+    await page.locator('.reader .read-choices a').first().click();
+    await page.waitForURL(/focus=product/);
+    await page.reload();
+    await page.locator('.reader h1').waitFor();
+    assert.equal(await page.locator('.reader h1').textContent(), title);
+    await page.locator('.read-actions [data-act="vx-open-inquiry"]').click();
+    await page.locator('.read-back').click();
+    await page.locator('.reader h1').waitFor();
+    assert.equal(await page.locator('.reader h1').textContent(), title);
     assert.deepEqual(errors, []);
   });
 

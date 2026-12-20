@@ -142,6 +142,7 @@ function checkParts(parts,validItems){
  for(const p of parts){
   if(!p||typeof p.id!=='string'||!p.id||map.has(p.id)||typeof p.name!=='string'||!p.name.trim()||p.name.length>120||typeof p.note!=='string'||p.note.length>5000||!Array.isArray(p.members)||!Array.isArray(p.children)||p.members.length>2000||p.children.length>100)throw Error('部分结构无效，名称不能为空。');
   if(new Set(p.members).size!==p.members.length||new Set(p.children).size!==p.children.length||p.members.some(id=>!validItems.has(id))||p.children.some(id=>typeof id!=='string'))throw Error('部分内存在无效或重复的引用。');
+  if(p.entryId!==undefined&&(!p.entryId||!p.members.includes(p.entryId)))throw Error('导读起点必须属于当前部分。');
   map.set(p.id,p);
  }
  for(const p of parts)if(p.children.some(id=>id===p.id||!map.has(id)))throw Error('部分展开关系无效。');
@@ -165,5 +166,32 @@ function validateStructure(s,allIds){
  for(const p of t.proposals){if(!p||!versions.get(p.revisionId)?.parent||used.has(p.revisionId)||!Object.hasOwn(structStatus,p.status)|| (p.status!=='open'&&(typeof p.decidedAt!=='string'||typeof p.decidedBy!=='string')))throw Error('结构贡献状态无效。');used.add(p.revisionId)}
  if(used.size!==t.revisions.length-1||head.parent&&t.proposals.find(p=>p.revisionId===head.id)?.status!=='adopted')throw Error('结构贡献与采用版本不一致。');
 }
-globalThis.ConcrescoDomain=Object.freeze({kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
+// A reading uses one adopted space structure and its pinned record versions.
+// Never follow a newer draft implicitly, including when resolving a shared member.
+function readingContext(state,space,focus,partId){
+  const parts=space?.structure?.revisions.find(r=>r.id===space.structure.head)?.parts||[];
+  const root=parts.find(p=>p.entryId && p.members.includes(p.entryId));
+  if(!root)return null;
+  const records=new Map(state.items.map(i=>[i.id,i]));
+  const adopted=new Map(space.refs.map(r=>[r.itemId,records.get(r.itemId)?.versions.find(v=>v.id===r.versionId)]));
+  const sections=parts.filter(p=>p.members.some(id=>adopted.has(id)));
+  const active=sections.find(p=>p.id===partId && p.members.includes(focus))||
+    sections.find(p=>p.members.includes(focus))||root;
+  const id=active.members.includes(focus)?focus:active.entryId;
+  const here=adopted.get(id);
+  if(!here)return null;
+  const paths=sections.filter(p=>p.members.includes(id));
+  const joins=state.relations.flatMap(r=>{
+    if(r.from!==id && r.to!==id)return [];
+    const other=r.from===id?r.to:r.from;
+    return sections.some(p=>p.members.includes(other))?[{other,out:r.from===id,label:r.type}]:[];
+  });
+  const responses=state.items.filter(i=>{
+    const a=i.versions[0].replyTo;
+    return a?.itemId===id && a.versionId===here.id;
+  });
+  return {root,sections,active,id,here,paths,joins,responses,adopted};
+}
+
+globalThis.ConcrescoDomain=Object.freeze({readingContext,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
 })();

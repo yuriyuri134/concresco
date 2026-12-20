@@ -89,6 +89,7 @@
       ['bridges', '⇄', '世界之间', `映射 ${bridges.mappings.length} · 共享 ${bridges.placements.length}`]
     ];
     const unloaded = (P()?.allPacks?.() || []).filter(pk => !hasPack(state, pk.id));
+    const compact = state.spaces.some(ctx.hasGuide);
     return `<section class="hub-strip" aria-label="融合工作台入口">
       <div class="hub-grid">
         ${items.map(([id, sym, title, desc]) =>
@@ -98,7 +99,8 @@
           </button>`
         ).join('')}
       </div>
-      ${unloaded.length ? `<div class="hub-packs"><span class="subtitle">示例世界包（纯工作区数据，可独立修改与分支）：</span>${packButtons(state)}</div>` : ''}
+      ${unloaded.length && compact ? `<details><summary>载入其他示例（将向工作区添加数据）</summary><div class="hub-packs">${packButtons(state)}</div></details>` :
+        unloaded.length ? `<div class="hub-packs"><span class="subtitle">示例世界包（纯工作区数据，可独立修改与分支）：</span>${packButtons(state)}</div>` : ''}
     </section>`;
   }
 
@@ -492,7 +494,7 @@
     if (!leg) return '';
     const label = leg.kind === 'legacy-atlas' ? '旧版对象研究参数' : '旧版状态实验「' + leg.caption + '」';
     return `<div class="legacy-banner">
-      <span>检测到${h(label)}，可一键恢复为当前统一模型现场。</span>
+      <span>检测到${h(label)}，恢复时可能向工作区添加示例数据或模型。</span>
       <button type="button" class="small primary" data-act="vx-restore-legacy" data-id="${h(itemId)}" data-ver="${h(ver.id)}">恢复旧研究现场 ↗</button>
     </div>`;
   }
@@ -649,6 +651,14 @@
   // ---------- 1. 事物与构造 (Objects) ----------
 
   function renderObjects(ctx) {
+    const shelf=ctx.guideShelf();
+    if(shelf&&!ui.inspectRecord) {
+      return `<h1>事物与构造</h1>${shelf}
+        <section><h2>继续构造</h2><div class="actions">
+        <button data-act="vx-inspect">从记录、模型或材料进入</button>
+        <button data-act="new-space">新建空间</button>
+        <button data-act="vx-new-boundary">新建边界模型</button></div></section>`;
+    }
     const { state } = ctx;
     const { findItem, findVer, verNum, spacesOf } = pickCtx(ctx);
     if (!state.items.length) {
@@ -1328,7 +1338,7 @@
       M().checkBoundaryModel(payload);
       const spaceId = trim(f.get('spaceId')) || undefined;
       const res = await persistNewRecord(ctx, { kind: 'tool', title, body: `自定义自由边界模型（${unit}）。`, payload, ...(spaceId ? { spaceId } : {}) }, '已创建自由边界模型。');
-      ui.objectId = res.id;
+      ui.inspectRecord=true; ui.objectId = res.id;
       ui.objectVersionId = res.versionId;
       ui.objectLens = 'boundary';
       ctx.closeModal();
@@ -1632,6 +1642,7 @@
           ...(p.metric ? { metric: p.metric } : {}),
           ...(p.focus ? { selectedEntity: p.focus } : {})
         };
+        ui.inspectRecord = true;
         ui.objectId = 'us-econ-sectors';
         ui.objectVersionId = sv.id;
         ui.objectLens = 'boundary';
@@ -1769,7 +1780,8 @@
     })() : { id: ui.modelId, v: modVer() });
 
     switch (act) {
-      case 'vx-go': ctx.navigate('all', id); return true;
+      case 'vx-inspect': ui.inspectRecord=true;ctx.renderMain();return true;
+      case 'vx-go': ui.inspectRecord=false;ctx.navigate('all', id); return true;
       case 'vx-go-bridges': ctx.navigate('all', 'bridges'); return true;
       case 'vx-load-pack': void loadPack(ctx, id); return true;
       case 'vx-pick-object':
@@ -1778,6 +1790,7 @@
         ctx.renderMain();
         return true;
       case 'vx-open-object':
+        ui.inspectRecord=true;
         ui.objectId = id;
         ui.objectVersionId = ver || state.items.find(i => i.id === id)?.versions.at(-1)?.id || '';
         if (el.dataset.value) ui.objectLens = el.dataset.value;
@@ -1785,6 +1798,8 @@
         return true;
       case 'vx-obj-lens': ui.objectLens = id; ctx.renderMain(); return true;
       case 'vx-open-inquiry':
+        ui.inquiryMode = 'page';
+        ui.inquirySpaceId = ctx.current === 'all' ? '' : ctx.current;
         ui.inquiryId = id;
         ui.inquiryVersionId = ver || state.items.find(i => i.id === id)?.versions.at(-1)?.id || '';
         ctx.navigate('all', 'inquiry');
@@ -1794,6 +1809,14 @@
       case 'vx-inq-unpin': ui.inquiryPinnedId = ''; ui.inquiryPinnedVersionId = ''; ctx.renderMain(); return true;
       case 'vx-restore-legacy': void restoreLegacyAction(ctx, id, ver).catch(e => ctx.toast(e.message)); return true;
       case 'vx-open-model':
+        if(ctx.readYear){
+          const payload=state.items.find(i=>i.id===id)?.versions.find(v=>v.id===ver)?.payload;
+          const year=Number(ctx.readYear);
+          if(payload?.type==='boundary-model' && payload.years.includes(year)){
+            const key=keyOf(id,ver);
+            ui.boundaryOverride[key]={...ui.boundaryOverride[key],year};
+          }
+        }
         ui.modelId = id;
         ui.modelVersionId = ver || state.items.find(i => i.id === id)?.versions.at(-1)?.id || '';
         ui.modelFilter = state.items.find(i => i.id === id)?.versions.at(-1)?.payload?.type || 'all';
@@ -2039,7 +2062,8 @@
 
   function renderDetailPayloadSummary(ctx, item, ver) {
     const p = ver.payload;
-    if (!p || p.type === 'table') return '';
+    if (!p) return renderLegacyBanner(item.id,ver);
+    if (p.type === 'table') return '';
     if (p.type === 'run') return `<section class="detail-section"><h3>运行快照</h3>${renderRunSnapshotCard(ctx, item, ver)}</section>`;
     const actionBtn = p.type === 'boundary-model'
       ? `<button type="button" class="small primary" data-act="vx-open-object" data-id="${h(item.id)}" data-ver="${h(ver.id)}" data-value="boundary">打开自由边界视图 ↗</button>`
@@ -2052,6 +2076,7 @@
   globalThis.ConcrescoViews = Object.freeze({
     ui,
     homeBanner,
+    renderFormulaWorkspace, renderRunSnapshotCard,
     renderObjects,
     renderInquiry,
     renderModels,
