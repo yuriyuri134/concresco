@@ -16,8 +16,9 @@ const maxBody = 16 * 1024 * 1024;
 const browserSessionCookie = 'concresco_local_session';
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/studio.html', ['studio.html', 'text/html; charset=utf-8']],
   ['/src/style.css', ['src/style.css', 'text/css; charset=utf-8']],
-  ...['data-table.js', 'domain.js', 'browser-workspace.js', 'app.js'].map(file =>
+  ...['data-table.js', 'models.js', 'packs.js', 'domain.js', 'browser-workspace.js', 'views-objects.js', 'studio.js', 'app.js'].map(file =>
     ['/src/' + file, ['src/' + file, 'text/javascript; charset=utf-8']])
 ]);
 
@@ -72,7 +73,11 @@ function accessFacade(workspace, actor) {
     createRelation: (revision, data) => workspace.createRelation(actor, revision, data),
     runCalculation: (revision, data) => workspace.runCalculation(actor, revision, data),
     propose: (revision, data) => workspace.propose(actor, revision, data),
-    decide: (revision, data) => workspace.decide(actor, revision, data)
+    decide: (revision, data) => workspace.decide(actor, revision, data),
+    evaluateModel: data => workspace.evaluateModel(actor, data),
+    saveRun: (revision, data) => workspace.saveRun(actor, revision, data),
+    impact: id => workspace.impact(actor, id),
+    bridges: () => workspace.bridges(actor)
   };
 }
 
@@ -81,6 +86,9 @@ async function api(workspace, actor, request, url) {
   if (request.method === 'GET') {
     if (path === '/workspace') return workspace.snapshot(actor);
     if (path === '/revision') return workspace.head(actor);
+    if (path === '/bridges') return workspace.bridges(actor);
+    const impactId = pathId('/impact/', path);
+    if (impactId) return workspace.impact(actor, impactId);
     if (path === '/records') return workspace.search(actor, url.searchParams.get('q') ?? '');
     const record = pathId('/records/', path);
     if (record) return workspace.record(actor, record);
@@ -103,6 +111,8 @@ async function api(workspace, actor, request, url) {
     if (path === '/spaces/unreference') return workspace.unreference(actor, revision, data);
     if (path === '/relations') return workspace.createRelation(actor, revision, data);
     if (path === '/calculations') return workspace.runCalculation(actor, revision, data);
+    if (path === '/models/evaluate') return workspace.evaluateModel(actor, data);
+    if (path === '/models/runs') return workspace.saveRun(actor, revision, data);
     if (path === '/contributions') return workspace.propose(actor, revision, data);
     if (path === '/contributions/decision') return workspace.decide(actor, revision, data);
     if (path === '/contributions/publish') return workspace.publishContribution(actor, data);

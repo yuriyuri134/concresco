@@ -35,6 +35,15 @@ The server binds to loopback. Cross-device deployment requires separate TLS, aut
 - v0.2: versioned space composition, shared membership, structural proposals and continuing branches.
 - v0.3: typed native tables with versioned contents; row-level textual comparison; two bounded calculations with exact input-version references; separated source files.
 - v0.4: private file-backed workspaces, revision checks, scoped participant credentials, migration, and HTTP, CLI and MCP adapters. Git publication packages text contributions as a separate review artifact.
+- v0.5: unified 6+2 architecture fusing the workspace, research studio, generic native model engines (`state-model`, `boundary-model`, `constraint-flow`, `query-tool`, `mapping`, `run`), staleness detection, impact tracing, cross-world bridges, pure-data world packs (`src/packs.js`), enhanced continuation/model MCP tools, and the controlled `development/` source-evolution bridge.
+
+### Unified workspace & example world packs
+
+The server still starts with an empty workspace. From **工作区总览**, **事物与构造**, **模型与推演**, or **世界之间**, you can create custom objects/models directly or load pure-data world packs (`us-economy` Federal Reserve Z.1 2026-06-11 snapshot and `inquiry-lab` state/query examples). Legacy `/studio.html` URLs redirect cleanly into the unified workspace.
+
+Additional MCP tools exposed alongside v0.4 tools: `concresco_evaluate_model`, `concresco_save_run`, `concresco_list_bridges`, and `concresco_impact_analysis`. `concresco_read_record` and the `research_topic` prompt now return continuation context (`adoptedIn`, `openProposals`, `replies`, and `citations`).
+
+The optional `development/` directory contains the controlled self-evolution MCP bridge (scoped editable allowlist, SHA-256 checks, isolated container test/build checks, rollback, and redacted audit log) and runs independently from the runtime workspace data.
 
 Read [architecture notes](docs/architecture.md) for working design judgments and unresolved questions. The standalone prototype’s example data are synthetic. The service starts with an empty workspace.
 

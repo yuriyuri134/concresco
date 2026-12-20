@@ -47,3 +47,21 @@ An optional `journey` on a text version is an authored account. A contribution p
 Workspace citations use immutable item and version IDs. Other evidence is attributed text with a locator. Names in an account are claims about participation. The service stamps the contributor who submitted the version. Readers can reply to a single step on that exact version or propose an alternative. Discovery and reverse references are derived from the current snapshot. The browser prioritizes currently referenced accounts, then open proposals, and keeps historical alternatives selectable. This ordering does not rank interpretations by truth.
 
 See [the authoring contract](journeys.md) for fields, examples, permission boundaries and verification.
+
+## v0.5 unified 6+2 architecture
+
+The four earlier prototypes (v0.3 browser prototype, v0.4 persisted workspace, research studio, and object-atlas / self-evolution branch) are fused into one repository and one persisted workspace with six interconnected core areas and two cross-cutting foundations:
+
+1. **Objects & Constructions (`事物与构造`)**: persistent records with multiple versioned native representations (`payload.type`), multi-metric entity views, and generic A/B dynamic boundary comparison with single-step sign-flip detection (`boundary-model`).
+2. **Spaces & Contexts (`空间与组织`)**: independent spaces that reference records, adopt versions independently, and evolve versioned DAG part structures.
+3. **Inquiry & Argumentation (`认识与论证`)**: workspace-native reading, selection-to-question branching with pinned `replyTo` citations, side-by-side pinned reading, embedded live models, bidirectional proposal citations, impact tracing, and global cross-version search.
+4. **Models, Simulation & Possibility (`模型与推演`)**: versioned runnable models (`state-model`, `boundary-model`, `constraint-flow`, `query-tool`) and bounded native tables (`table`), plus version-bound `run` snapshots that automatically flag staleness (`条件已变化 · 待复核`) when upstream models or inputs advance.
+5. **Bridges & Reuse (`世界之间`)**: reusable model library, model extraction, cross-space placement discovery, and first-class versioned cross-world `mapping` records that state correspondences, assumptions, and failure limits explicitly.
+6. **Evolution, Accounts & Reality (`演化、历史与共同决定`)**: immutable lineage, proposals, decisions, structured `journey` accounts, append-only events, edition-tagged data snapshots, and the reviewed GitHub PR publication bridge.
+
+Cross-cutting foundations:
+
+7. **Presentation & Manipulation**: data-driven views (prose, typed tables, SVG entity maps, Sankey constraint-flow ribbons, state counterexample paths, timelines, side-by-side panels) with `/studio.html` redirecting cleanly into the unified app.
+8. **Unified Runtime, Multi-Actor & Self-Evolution**: single content-addressed store, optimistic concurrency, scoped credentials, HTTP/CLI/MCP parity (including `concresco_evaluate_model`, `concresco_save_run`, `concresco_list_bridges`, `concresco_impact_analysis`, and continuation-enriched `concresco_read_record`), plus the optional controlled `development/` source-evolution bridge.
+
+Domain examples (`src/packs.js`: Federal Reserve Z.1 2026-06-11 US economy pack and state/query inquiry lab pack) are pure workspace data packs, never hardcoded into engine logic. Servers still start with an empty workspace by default.

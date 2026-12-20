@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import * as z from 'zod/v4';
 import '../src/data-table.js';
+import '../src/models.js';
 import '../src/domain.js';
 import { groups, WorkspaceError } from './store.js';
 import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
 
 const { validate, kinds, initialStructure } = globalThis.ConcrescoDomain;
 const { computeTable } = globalThis.ConcrescoTables;
+const { evaluateModelPayload, impactAnalysis, collectBridges } = globalThis.ConcrescoModels;
 const isoNow = () => new Date().toISOString();
 export const id = z.string().min(1).max(200);
 export const revision = z.string().regex(/^[a-f0-9]{64}$/);
@@ -58,6 +60,22 @@ export const calculationInput = z.object({
   columns: z.array(z.number().int().min(0)).min(1).max(2), spaceId: id.optional()
 }).strict();
 export const decisionInput = z.object({ proposalId: id, status: z.enum(['adopted', 'kept']) }).strict();
+export const evaluateModelInput = z.object({
+  itemId: id,
+  versionId: id,
+  params: z.record(z.string(), z.unknown()).optional(),
+  startItemId: id.optional()
+}).strict();
+export const saveRunInput = z.object({
+  modelItemId: id,
+  modelVersionId: id,
+  inputRefs: z.array(z.object({ itemId: id, versionId: id }).strict()).max(12).optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
+  startItemId: id.optional(),
+  title: title.optional(),
+  note: reason.optional(),
+  spaceId: id.optional()
+}).strict();
 
 function parse(schema, input) {
   const result = schema.safeParse(input);
@@ -651,6 +669,76 @@ export function createWorkspace(store, { publications } = {}) {
         if (conflicts.length) throw new WorkspaceError(409, 'import_conflict', 'Resolve the listed IDs before importing.', conflicts);
         return { state: next, skip: !changed, result: { additions } };
       });
+    },
+    async evaluateModel(actor, data) {
+      requireScope(actor, 'read');
+      const input = parse(evaluateModelInput, data);
+      const { revision, state } = await store.read();
+      const item = find(state.items, input.itemId);
+      const version = find(item.versions, input.versionId);
+      try {
+        const evaluated = evaluateModelPayload(state, version, { params: input.params ?? {}, startItemId: input.startItemId });
+        return { revision, ...evaluated };
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_model_evaluation', error.message);
+      }
+    },
+    async saveRun(actor, base, data) {
+      return write(actor, 'write', base, 'model.run', state => {
+        const input = parse(saveRunInput, data);
+        const modelItem = find(state.items, input.modelItemId);
+        const modelVersion = find(modelItem.versions, input.modelVersionId);
+        const inputRefs = input.inputRefs ?? [];
+        for (const ir of inputRefs) {
+          find(find(state.items, ir.itemId).versions, ir.versionId);
+        }
+        const space = input.spaceId ? find(state.spaces, input.spaceId) : null;
+        let evaluated;
+        try {
+          evaluated = evaluateModelPayload(state, modelVersion, { params: input.params ?? {}, startItemId: input.startItemId });
+        } catch (error) {
+          throw new WorkspaceError(422, 'invalid_model_evaluation', error.message);
+        }
+        const at = isoNow();
+        const params = { ...(input.params ?? {}) };
+        if (input.startItemId) params.startItemId = input.startItemId;
+        const payload = {
+          type: 'run',
+          engine: evaluated.engine,
+          modelRef: { itemId: modelItem.id, versionId: modelVersion.id },
+          ...(inputRefs.length ? { inputRefs } : {}),
+          params,
+          summary: evaluated.summary,
+          result: evaluated.result,
+          at
+        };
+        const recordId = randomUUID();
+        const versionId = randomUUID();
+        const runTitle = (input.title || ('运行快照 · ' + modelVersion.title)).slice(0, 160);
+        const runBody = [input.note?.trim(), evaluated.summary].filter(Boolean).join('\n\n');
+        state.items.push({
+          id: recordId,
+          kind: 'research',
+          versions: [{ id: versionId, parent: null, title: runTitle, body: runBody, payload, author: actor.id, at }]
+        });
+        if (space) space.refs.push({ itemId: recordId, versionId });
+        const relationId = randomUUID();
+        state.relations.push({ id: relationId, from: recordId, to: modelItem.id, type: '运行依赖' });
+        appendEvent(state, actor, '保存运行快照「' + runTitle + '」', space?.id ?? null);
+        return { state, result: { id: recordId, versionId, relationId, engine: evaluated.engine, summary: evaluated.summary, payload } };
+      });
+    },
+    async impact(actor, key) {
+      requireScope(actor, 'read');
+      const itemId = parse(id, key);
+      const { revision, state } = await store.read();
+      find(state.items, itemId);
+      return { revision, itemId, ...impactAnalysis(state, itemId) };
+    },
+    async bridges(actor) {
+      requireScope(actor, 'read');
+      const { revision, state } = await store.read();
+      return { revision, ...collectBridges(state) };
     }
   };
 }

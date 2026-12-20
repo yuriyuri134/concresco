@@ -45,6 +45,24 @@
     app.dirty = false;
     return result.state;
   };
+  app.createStudy = async data => {
+    const result = await request('/records', { revision: app.revision, data });
+    app.revision = result.revision;
+    return result;
+  };
+  app.reviseRecord = async data => {
+    const result = await request('/records/revisions', { revision: app.revision, data });
+    app.revision = result.revision;
+    return result;
+  };
+  app.evaluateModel = data => request('/models/evaluate', { data });
+  app.saveRun = async data => {
+    const result = await request('/models/runs', { revision: app.revision, data });
+    app.revision = result.revision;
+    return result;
+  };
+  app.impact = id => request('/impact/' + encodeURIComponent(id));
+  app.bridges = () => request('/bridges');
   app.preview = data => request('/migration/preview', { data });
   app.head = () => request('/revision');
   app.reference = async (spaceId, itemId, versionId) => {

@@ -539,6 +539,24 @@ test('a proposer can find a shared discussion and cite an earlier candidate with
   }
   const result=(await call('propose',{...input,citations:[cite]})).structuredContent;
   assert.deepEqual((await api.comparison(result.id)).proposal.citations,[cite]);
+  const match = (await call('search', { query: 'New idea' })).structuredContent.records[0];
+  assert.equal(match.versionId, result.versionId);
+  const read = (await call('read_record', { id: match.id })).structuredContent;
+  assert.deepEqual(read.continuation.adoptedIn, [
+    { spaceId: 'concresco', versionId: 'architecture-v1' },
+    { spaceId: 'economics', versionId: 'architecture-v1' }
+  ]);
+  assert.ok(read.continuation.openProposals.some(p =>
+    p.proposalId === result.id && p.candidate === match.versionId && p.base === 'architecture-v1'));
+  assert.equal(read.continuation.replyCount, 0);
+  assert.equal(read.continuation.citationCount, 1);
+  assert.deepEqual(read.continuation.citations[0], {
+    proposalId: result.id, sourceVersionId: result.versionId,
+    targetVersionId: cite.versionId, stance: cite.stance
+  });
+  const resumed = await client.getPrompt({ name: 'research_topic', arguments: { recordId: match.id } });
+  assert.deepEqual(JSON.parse(resumed.messages[1].content.text),
+    { recordId: match.id, revision: read.revision, ...read.continuation });
   assert.deepEqual((await api.snapshot()).state.spaces.map(s=>s.refs),seed.spaces.map(s=>s.refs));
 });
 
@@ -642,4 +660,77 @@ test('local trusted browser session unlocks loopback API without weakening MCP o
   const strictIndex = await fetch(strictRunning.origin + '/');
   assert.equal(strictIndex.headers.get('set-cookie'), null);
   assert.equal((await fetch(strictRunning.origin + '/api/v1/workspace')).status, 401);
+});
+
+import '../src/packs.js';
+
+test('world packs import idempotently and model/run/impact/bridges API & MCP enforce permissions', async t => {
+  const paths = await temporary(t);
+  const running = await service(t, paths);
+  const ownerToken = await createCredential(paths.access, 'owner', allScopes);
+  const readerToken = await createCredential(paths.access, 'reader', ['read']);
+  const ownerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: ownerToken });
+  const readerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: readerToken });
+
+  const usPack = globalThis.ConcrescoPacks.usEconomyPack();
+  const inqPack = globalThis.ConcrescoPacks.inquiryLabPack();
+  const imp1 = await ownerApi.import(initialRevision, usPack);
+  const imp1Again = await ownerApi.import(imp1.revision, usPack);
+  assert.equal(imp1Again.revision, imp1.revision);
+  const imp2 = await ownerApi.import(imp1.revision, inqPack);
+
+  // Reader can evaluate models, read impact & bridges, but cannot save runs
+  const evBoundary = await readerApi.evaluateModel({
+    itemId: 'us-econ-sectors', versionId: 'us-econ-sectors-v1',
+    params: { base: ['unincorporated', 'corporations'], scope: ['unincorporated', 'corporations', 'finance'], year: 2025 }
+  });
+  assert.deepEqual(evBoundary.result.current.flippedMetrics, ['资本账户', '金融账户']);
+  await assert.rejects(readerApi.saveRun(imp2.revision, {
+    modelItemId: 'us-econ-sectors', modelVersionId: 'us-econ-sectors-v1', params: { year: 2025 }
+  }), { status: 403 });
+
+  // MCP tools parity
+  const client = new Client({ name: 'unified-mcp', version: '1' });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', running.origin), {
+    requestInit: { headers: { Authorization: 'Bearer ' + ownerToken } }
+  }));
+  const call = (name, args = {}) => client.callTool({ name: 'concresco_' + name, arguments: args });
+
+  const evalRes = (await call('evaluate_model', {
+    itemId: 'us-econ-trade-flow', versionId: 'us-econ-trade-flow-v1',
+    params: { assumptions: [4000, 3900] }
+  })).structuredContent;
+  assert.equal(evalRes.engine, 'constraint-flow');
+  assert.equal(evalRes.result.delta, -100);
+
+  const savedRun = (await call('save_run', {
+    revision: imp2.revision,
+    modelItemId: 'model-lamps',
+    modelVersionId: 'model-lamps-v1',
+    params: { enabled: [true, false] },
+    title: '禁用关掉A运行快照',
+    spaceId: 'inquiry-lab'
+  })).structuredContent;
+  assert.equal(savedRun.engine, 'state-model');
+  assert.equal(savedRun.payload.result.different, false);
+
+  const bridges1 = (await call('list_bridges')).structuredContent;
+  assert.ok(bridges1.models.length >= 7);
+  assert.ok(bridges1.mappings.length >= 2);
+  assert.equal(bridges1.staleRuns.length, 0);
+
+  // Revise model-lamps so the saved run becomes stale
+  const revised = await ownerApi.reviseRecord(savedRun.revision, {
+    itemId: 'model-lamps', parent: 'model-lamps-v1', title: '两盏灯 v2', body: '更新规则',
+    payload: { ...globalThis.ConcrescoModels.lampsTemplate(), enabled: [true, true] }
+  });
+  assert.ok(revised.versionId);
+
+  const impact = (await call('impact_analysis', { id: 'model-lamps' })).structuredContent;
+  assert.equal(impact.staleRuns.length, 1);
+  assert.equal(impact.staleRuns[0].itemId, savedRun.id);
+
+  const bridges2 = (await call('list_bridges')).structuredContent;
+  assert.equal(bridges2.staleRuns.length, 1);
 });

@@ -349,3 +349,121 @@ test('browser prompts for bearer credential when localBrowser is disabled', { ti
   await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
   assert.deepEqual(errors, []);
 });
+
+test('unified 6-part workspace fuses US economy, inquiry desk, custom models, staleness, bridges and MCP',
+  { timeout: 60_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'concresco-unified-'));
+    const paths = { directory: join(root, 'data'), access: join(root, 'access') };
+    const running = await startServer({ ...paths, port: 0, localActor: 'fusion-owner' });
+    t.after(async () => {
+      await new Promise(resolve => { running.server.close(resolve); running.server.closeAllConnections(); });
+      await rm(root, { recursive: true, force: true });
+    });
+    const owner = await createCredential(paths.access, 'fusion-owner', allScopes);
+    const api = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: owner });
+    const browser = await chromium.launch({ channel: process.env.CONCRESCO_BROWSER_CHANNEL || undefined });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    const noOverflow = async () => assert.equal(await page.evaluate(() =>
+      document.documentElement.scrollWidth <= innerWidth + 1), true);
+
+    await page.goto(running.origin);
+    await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
+
+    // Load both pure-data world packs from the unified overview banner
+    await page.locator('[data-act="vx-load-pack"][data-id="us-economy"]').click();
+    await page.getByRole('status').getByText(/美国经济世界包/).waitFor();
+    await page.locator('.sidebar [data-act="home"]').click();
+    await page.locator('[data-act="vx-load-pack"][data-id="inquiry-lab"]').click();
+    await page.getByRole('status').getByText(/状态实验与查询包/).waitFor();
+
+    // 1. Objects & dynamic boundary: flip by adding finance, save run snapshot
+    await page.locator('.sidebar [data-act="vx-go"][data-id="objects"]').click();
+    await page.locator('#vx-obj-select').selectOption('us-econ-sectors');
+    await page.locator('[data-act="vx-obj-lens"][data-id="boundary"]').click();
+    await page.getByRole('button', { name: /纳入金融机构 · 2 项翻转/ }).click();
+    await page.locator('.atlas-card tr.selected').first().getByText('294.5').waitFor();
+    await page.getByRole('button', { name: '＋ 保存本次边界运行快照' }).click();
+    await page.getByRole('status').getByText(/运行快照已保存.*美国经济七部门账户/).waitFor();
+
+    // 4. Models & simulation: trade credit presets, state model edit -> stale run, custom non-US flow
+    await page.locator('.sidebar [data-act="vx-go"][data-id="models"]').click();
+    await page.locator('.model-chip').filter({ hasText: '商业信用约束流' }).click();
+    await page.getByRole('button', { name: /收缩世界 B/ }).click();
+    await page.getByRole('button', { name: '＋ 保存运行快照' }).click();
+    await page.getByRole('status').getByText(/运行快照已保存.*商业信用约束流/).waitFor();
+
+    await page.locator('.model-chip').filter({ hasText: '两盏灯的可区分性实验' }).click();
+    await page.getByRole('button', { name: '引用这次结果' }).click();
+    await page.getByRole('status').getByText(/运行快照已保存.*两盏灯/).waitFor();
+    await page.getByRole('button', { name: '编辑规则' }).click();
+    await page.locator('#f-caption').fill('两盏灯的状态 · 已修订');
+    await page.getByRole('button', { name: '保存为新版本' }).click();
+    await page.getByRole('status').getByText(/旧运行已待复核/).waitFor();
+    await page.getByRole('button', { name: 'v2', exact: true }).waitFor();
+    await page.locator('[data-act="vx-model-filter"][data-id="runs"]').click();
+    await page.locator('.run-card.stale').getByText('条件已变化 · 待复核').first().waitFor();
+
+    // Create a brand new non-US constraint-flow model in browser without touching source code
+    await page.getByRole('button', { name: '＋ 新建约束流模型' }).click();
+    await page.getByRole('button', { name: '创建约束流模型' }).click();
+    await page.getByRole('status').getByText('已创建约束流模型。').waitFor();
+    await page.getByText('仓库到商店物流约束流').first().waitFor();
+
+    // 3. Inquiry desk: fork a question (with XSS string escaped) & pin side-by-side
+    await page.locator('.sidebar [data-act="vx-go"][data-id="inquiry"]').click();
+    await page.locator('#vx-inq-select').selectOption('inq-ignore-diff');
+    await page.getByRole('button', { name: '从选文展开' }).click();
+    await page.locator('#f-title').fill('如果允许第三种操作呢？');
+    await page.locator('#f-body').fill('测试转义 <img src=x onerror=alert(1)>');
+    await page.getByRole('button', { name: '保存为独立记录' }).click();
+    await page.getByRole('status').getByText(/已从选文展开/).waitFor();
+    await page.locator('.inq-pin').getByText('如果允许第三种操作呢？').waitFor();
+    assert.equal(await page.locator('.inq-pin img').count(), 0);
+
+    // 5. Bridges: inspect mapping, create custom mapping
+    await page.locator('.sidebar [data-act="vx-go"][data-id="bridges"]').click();
+    await page.getByText('物流运输网络流').first().waitFor();
+    await page.getByRole('button', { name: '＋ 新建跨世界映射' }).click();
+    await page.locator('#f-title').fill('电力调度 → 金融流动性');
+    await page.locator('#f-sourceWorld').fill('电力网络');
+    await page.locator('#f-targetWorld').fill('金融流动性');
+    await page.getByRole('button', { name: '保存跨世界映射' }).click();
+    await page.getByRole('status').getByText('跨世界映射已保存。').waitFor();
+    await page.getByText('电力调度 → 金融流动性').first().waitFor();
+
+    // Legacy /studio.html redirects cleanly into unified workspace
+    await page.goto(running.origin + '/studio.html#record=us-econ-overview&version=us-econ-overview-v1');
+    await page.locator('#vx-inq-select').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#vx-inq-select').inputValue(), 'us-econ-overview');
+
+    // Mobile responsive check (no horizontal overflow + hash navigation actually switches view)
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const [tabId, heading] of [
+      ['objects', '事物与构造'],
+      ['inquiry', '认识与论证'],
+      ['models', '模型与推演'],
+      ['bridges', '世界之间']
+    ]) {
+      await page.goto(running.origin + '/#' + tabId);
+      await page.locator('main h1').filter({ hasText: heading }).waitFor({ state: 'visible' });
+      await noOverflow();
+    }
+
+    // Verify human-AI parity via MCP
+    const client = new Client({ name: 'unified-browser-e2e', version: '1' });
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', running.origin), {
+      requestInit: { headers: { Authorization: 'Bearer ' + owner } }
+    }));
+    const bridges = (await client.callTool({ name: 'concresco_list_bridges', arguments: {} })).structuredContent;
+    assert.ok(bridges.models.some(m => m.title.includes('仓库到商店物流约束流')));
+    assert.ok(bridges.mappings.some(m => m.title.includes('电力调度 → 金融流动性')));
+    assert.ok(bridges.staleRuns.length >= 1);
+
+    assert.equal((await api.snapshot()).state.items.some(i => i.versions[0].title === '如果允许第三种操作呢？'), true);
+    assert.deepEqual(errors, []);
+  });
