@@ -47,7 +47,7 @@ export function createMcpServer(app) {
       const ref = space.refs.find(r => r.itemId === recordId);
       return ref ? [{ spaceId: space.id, versionId: ref.versionId }] : [];
     });
-    const proposals = state.proposals.filter(p => p.itemId === recordId);
+    const proposals = state.proposals.filter(p => p.kind !== 'bundle' && p.itemId === recordId);
     const openProposals = proposals.filter(p => p.status === 'open')
       .map(({ id, spaceId, base, next }) => ({ proposalId: id, spaceId, base, candidate: next }));
     const citations = proposals.flatMap(p => (p.citations ?? []).map(c => ({
@@ -71,7 +71,7 @@ export function createMcpServer(app) {
     const space = state.spaces.find(space => space.id === spaceId);
     if (!space) throw new WorkspaceError(404, 'not_found', 'Space not found.');
     const shared = new Set(space.refs.map(r => r.itemId));
-    const related = state.proposals.filter(p => p.status === 'open' && p.spaceId !== spaceId && shared.has(p.itemId));
+    const related = state.proposals.filter(p => p.kind !== 'bundle' && p.status === 'open' && p.spaceId !== spaceId && shared.has(p.itemId));
     return { revision, space, contributions: state.proposals.filter(p => p.spaceId === spaceId),
       relatedCount: related.length, related: related.slice(0, 50).map(({id, spaceId, itemId, base, next}) => ({id, spaceId, itemId, base, next})) };
   }
@@ -91,7 +91,25 @@ export function createMcpServer(app) {
       return resource(uri, {
         kinds: Object.entries(kinds).map(([key, [label, symbol]]) => ({ kind: key, label, symbol })),
         payloadTypes: globalThis.ConcrescoModels?.PAYLOAD_TYPES || ['table'],
-        tablePayload: { type: 'table', columnTypes: ['text', 'number'], maxColumns: 30, maxRows: 2000 },
+        tablePayload: {
+          type: 'table',
+          columnTypes: ['text', 'number'],
+          nullableNumbers: true,
+          metaFields: ['source', 'edition', 'coverage', 'missingNotes', 'nonAdditive', 'units'],
+          maxColumns: 100,
+          maxRows: 2000
+        },
+        proposalBundle: {
+          tool: 'concresco_propose',
+          scope: 'propose',
+          fields: {
+            records: '0..30 new atomic records ({ ref?, kind, title, body, payload?, composition? })',
+            updates: '0..10 version updates to existing adopted records ({ itemId, base, title, body, payload?, composition?, journey?, citations? })',
+            relations: '0..60 explicit relations ({ from, to, type }); endpoints may reference existing item IDs or local record ref (bare or ref:<alias>)',
+            placements: '0..30 structure placements ({ partId, partName?, partNote?, member, entry? }); creates new part when partName is supplied',
+            checks: '0..20 pre-registered cold-entry acceptance questions'
+          }
+        },
         calculations: { engine: 'concresco-table-v1', operations: ['summary', 'multiplier'] },
         modelEngines: ['state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool'],
         scopes: allScopes
@@ -154,7 +172,22 @@ export function createMcpServer(app) {
         spaces: state.spaces.map(({ id, name, refs }) => ({ id, name, recordCount: refs.length,
           openProposals: state.proposals.filter(p => p.spaceId === id && p.status === 'open').length })),
         pending: state.proposals.filter(p => p.status === 'open').reverse().slice(0, 25)
-          .map(({id, spaceId, itemId, base, next, author}) => ({id, spaceId, itemId, base, next, author})),
+          .map(p => p.kind === 'bundle'
+            ? {
+                id: p.id,
+                kind: 'bundle',
+                spaceId: p.spaceId,
+                title: p.title,
+                author: p.author,
+                counts: {
+                  records: p.bundle.records?.length ?? 0,
+                  updates: p.bundle.updates?.length ?? 0,
+                  relations: p.bundle.relations?.length ?? 0,
+                  placements: p.bundle.placements?.length ?? 0,
+                  checks: p.bundle.checks?.length ?? 0
+                }
+              }
+            : { id: p.id, spaceId: p.spaceId, itemId: p.itemId, base: p.base, next: p.next, author: p.author }),
         journeyCount: globalThis.ConcrescoDomain.journeys(state).length,
         records: state.items.length,
         openProposals: state.proposals.filter(p => p.status === 'open').length
@@ -209,7 +242,7 @@ export function createMcpServer(app) {
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
     revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
-  tool('concresco_propose', 'Propose a candidate without adopting it. Optional journey describes development with evidence for influence, separate from adoption. Supply a full account, keeping step IDs stable. Optional citations reference earlier versions of this record. Include versionId, stance and optionally a unique exact quote from the LF-normalized body.',
+  tool('concresco_propose', 'Propose either a single-record candidate (itemId, base, title, body, optional payload/composition/journey/citations) OR an atomic bundle candidate (bundle: { records?, updates?, relations?, placements?, checks? }) without adopting it. In bundle mode, new records can declare a local ref alias referenced by relations, placements, composition, or payload refs (bare alias or "ref:<alias>"). Numeric table cells accept null for explicit missing values plus optional table.meta ({ source, edition, coverage, missingNotes, nonAdditive, units }).',
     proposalInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.propose(revision, data));
   tool('concresco_create_space', 'Create an independent space with initial structure.',
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));

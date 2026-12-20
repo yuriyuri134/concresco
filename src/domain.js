@@ -77,6 +77,57 @@ function journeys(state){
   return rows.reverse();
 }
 
+function validateBundleProposal(p, x, it, ver, si) {
+  const strings=(...args)=>args.every(v=>typeof v==='string');
+  if(!strings(p.id,p.author,p.at,p.reason,p.title)||!p.title.trim()||!si.has(p.spaceId)||!Object.hasOwn(stateLabels,p.status))throw Error('复合贡献记录无效。');
+  if(p.status!=='open'&&(!strings(p.decidedAt,p.decidedBy)))throw Error('复合贡献决定信息无效。');
+  const b=p.bundle;
+  if(!b||typeof b!=='object'||Array.isArray(b))throw Error('复合贡献缺少 bundle 内容。');
+  const records=b.records??[],updates=b.updates??[],relations=b.relations??[],placements=b.placements??[],checks=b.checks??[];
+  if(!Array.isArray(records)||!Array.isArray(updates)||!Array.isArray(relations)||!Array.isArray(placements)||!Array.isArray(checks))throw Error('复合贡献字段须为数组。');
+  if(records.length>30||updates.length>10||relations.length>60||placements.length>30||checks.length>20)throw Error('复合贡献超出数量上限。');
+  if(!records.length&&!updates.length&&!relations.length&&!placements.length)throw Error('复合贡献至少包含一项新建记录、更新、关系或结构归位。');
+  const refs=new Set();
+  for(const r of records){
+    if(!r||typeof r!=='object'||!Object.hasOwn(kinds,r.kind)||!strings(r.title,r.body)||!r.title.trim()||r.title.length>160||r.body.length>50000)throw Error('复合贡献的新建记录无效。');
+    if(r.ref!==undefined){
+      if(typeof r.ref!=='string'||!r.ref.trim()||r.ref.length>200||refs.has(r.ref))throw Error('复合贡献内的临时 ref 须非空且唯一。');
+      if(p.status==='open'&&it(r.ref))throw Error('复合贡献内的临时 ref 不能与已有记录 ID 冲突。');
+      refs.add(r.ref);
+    }
+    if(r.payload!==undefined)validatePayload(r.payload);
+    if(r.kind==='dataset'&&r.payload?.type!=='table')throw Error('复合贡献中的数据表缺少原生表示。');
+  }
+  const hasRef=raw=>{
+    if(typeof raw!=='string'||!raw)return false;
+    if(raw.startsWith('ref:')&&refs.has(raw.slice(4)))return true;
+    return refs.has(raw)||Boolean(it(raw));
+  };
+  for(const u of updates){
+    if(!u||typeof u!=='object'||!strings(u.itemId,u.base,u.title,u.body)||!u.title.trim()||u.title.length>160||u.body.length>50000||!ver(u.itemId,u.base))throw Error('复合贡献的更新目标或基线无效。');
+    if(u.payload!==undefined)validatePayload(u.payload);
+    if(it(u.itemId).kind==='dataset'&&u.payload?.type!=='table')throw Error('复合贡献中的数据表更新缺少原生表示。');
+  }
+  for(const rel of relations){
+    if(!rel||typeof rel!=='object'||!strings(rel.from,rel.to,rel.type)||!rel.type.trim()||rel.type.length>50)throw Error('复合贡献的关系格式无效。');
+    if(!hasRef(rel.from)||!hasRef(rel.to)||rel.from===rel.to)throw Error('复合贡献的关系端点无效或指向自身。');
+  }
+  for(const pl of placements){
+    if(!pl||typeof pl!=='object'||!strings(pl.partId,pl.member)||!pl.partId.trim()||pl.partId.length>120||!hasRef(pl.member))throw Error('复合贡献的结构归位无效。');
+    if(pl.partName!==undefined&&(typeof pl.partName!=='string'||pl.partName.length>120))throw Error('复合贡献的部分名称无效。');
+    if(pl.partNote!==undefined&&(typeof pl.partNote!=='string'||pl.partNote.length>5000))throw Error('复合贡献的部分说明无效。');
+    if(pl.entry!==undefined&&typeof pl.entry!=='boolean')throw Error('复合贡献的 entry 须为布尔值。');
+  }
+  for(const c of checks){
+    if(typeof c!=='string'||!c.trim()||c.length>500)throw Error('复合贡献的冷入口验收问题无效。');
+  }
+  if(p.adopted!==undefined){
+    if(p.status!=='adopted'||!p.adopted||typeof p.adopted!=='object')throw Error('复合贡献的 adopted 摘要仅允许出现在已采用提案中。');
+    for(const rec of p.adopted.records||[])if(!ver(rec.itemId,rec.versionId))throw Error('复合贡献 adopted.records 引用无效。');
+    for(const upd of p.adopted.updates||[])if(!ver(upd.itemId,upd.base)||!ver(upd.itemId,upd.next))throw Error('复合贡献 adopted.updates 引用无效。');
+  }
+}
+
 function validate(x){
  if(!x||!['concresco-local-v1','concresco-local-v2','concresco-local-v3'].includes(x.format)||!Array.isArray(x.items)||!Array.isArray(x.spaces)||!Array.isArray(x.proposals)||!Array.isArray(x.relations)||!Array.isArray(x.events))throw Error('不是受支持的 Concresco v0.1–v0.3 数据文件。');
  if(x.items.length>2000||x.spaces.length>500||x.events.length>30000||x.proposals.length>5000||x.relations.length>10000)throw Error('文件超出原型的数据规模限制。');
@@ -112,9 +163,9 @@ function validate(x){
    }
  }
  for(const r of x.relations){if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
- for(const p of x.proposals){if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
+ for(const p of x.proposals){if(p.kind==='bundle'){validateBundleProposal(p,x,it,ver,si);continue;}if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
  for(const p of x.proposals){
-   if(p.citations===undefined)continue;
+   if(p.kind==='bundle'||p.citations===undefined)continue;
    if(!Array.isArray(p.citations)||p.citations.length>12)throw Error('提议最多引用 12 处。');
    const versions=it(p.itemId).versions;
    const index=versions.findIndex(v=>v.id===p.next);

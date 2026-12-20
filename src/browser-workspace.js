@@ -73,6 +73,10 @@
     await request('/spaces/unreference', { revision: app.revision, data: { spaceId, itemId } });
     return app.read();
   };
+  app.decide = async (proposalId, status) => {
+    await request('/contributions/decision', { revision: app.revision, data: { proposalId, status } });
+    return app.read();
+  };
   app.import = async (revision, data) => {
     await request('/migration/import', { revision, data });
     return app.read();

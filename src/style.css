@@ -495,3 +495,15 @@ button.brand{padding:0;border:0}
 .lens-controls small{margin-left:0}.lens-controls label{max-width:95%}
 #inside-object{order:3;max-width:none;width:100%}
 }
+
+.cell-missing{color:#8a6a3b;font-style:italic;background:#fbf6eb}
+.table-meta{margin-top:8px;padding:9px 11px;border:1px solid #d7e1d8;border-radius:8px;background:#f7faf7;font-size:12px;color:#3d5244;display:grid;gap:4px}
+.table-meta-flags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:2px}
+.table-meta-line{display:grid;grid-template-columns:64px 1fr;gap:8px;line-height:1.45}
+.table-meta-line strong{color:#273c2e;font-weight:600}
+.bundle-topic{border-color:#b8ccb9;background:#f9fcf9}
+.bundle-section{margin-top:16px}
+.bundle-section h3{font-size:14px;margin:0 0 8px;color:#273c2e}
+.bundle-item{padding:11px 13px;border:1px solid #d7e1d8;border-radius:9px;background:#fafcf9;margin-bottom:8px;display:grid;gap:6px}
+.bundle-item .diff-grid{margin-top:6px}
+.bundle-checks{margin:0;padding-left:20px;display:grid;gap:5px;font-size:13px;line-height:1.5;color:#273c2e}

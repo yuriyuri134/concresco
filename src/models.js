@@ -768,6 +768,7 @@
     const n=t.rows.length,offset=t.columns.length-n;
     assert(n>0&&n<=90&&offset>=2&&offset<=7&&t.columns[0].type==='text'&&t.columns.slice(1).every(x=>x.type==='number'),
       '系数表需包含名称、1 至 6 列测量系数，以及按行名排列的方阵。');
+    assert(t.rows.every(r => r.slice(1).every(v => typeof v === 'number' && Number.isFinite(v))), '投入产出系数表不能包含缺失值。');
     assert(t.rows.every((r,i)=>r[0]===t.columns[offset+i].name), '方阵列名及顺序必须与首列各行一致。');
     const seed=t.rows.findIndex(r=>r[0]===c.entry);
     assert(seed>=0,'起点未出现在系数表中。');

@@ -777,3 +777,198 @@ test('world packs import idempotently and model/run/impact/bridges API & MCP enf
   const fmImpact = (await call('impact_analysis', { id: 'model-multiplier-formula' })).structuredContent;
   assert.ok(fmImpact.staleRuns.some(r => r.itemId === fmRun.id));
 });
+
+test('MCP atomic proposal bundles materialize records, nullable tables, relations, placements and coexist across frameworks', async t => {
+  const paths = await temporary(t);
+  const running = await service(t, paths);
+  const ownerToken = await createCredential(paths.access, 'owner', allScopes);
+  const proposerToken = await createCredential(paths.access, 'muse-pilot', ['read', 'propose']);
+  const ownerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: ownerToken });
+  const seed = fixture();
+  const { revision: baseRev } = await ownerApi.import(initialRevision, seed);
+
+  async function mcpClient(name, token) {
+    const c = new Client({ name, version: '1' });
+    t.after(() => c.close());
+    await c.connect(new StreamableHTTPClientTransport(new URL('/mcp', running.origin), {
+      requestInit: { headers: { Authorization: 'Bearer ' + token } }
+    }));
+    return (tool, args = {}) => c.callTool({ name: 'concresco_' + tool, arguments: args });
+  }
+  const muse = await mcpClient('muse-pilot', proposerToken);
+  const owner = await mcpClient('owner', ownerToken);
+
+  const schemaRes = await owner('workspace_overview');
+  assert.ok(schemaRes.structuredContent.revision);
+
+  const tableWithMissing = {
+    type: 'table',
+    columns: [
+      { name: '行业', type: 'text' },
+      { name: '增加值（十亿美元）', type: 'number' },
+      { name: '非农就业（千人）', type: 'number' }
+    ],
+    rows: [
+      ['房地产、租赁', 4230, 2450],
+      ['采矿', 398.7, null],
+      ['农林渔猎', 255.9, null]
+    ],
+    meta: {
+      source: 'BEA / BLS',
+      edition: '2025',
+      coverage: '示例子集',
+      missingNotes: 'BLS 非农口径不含农业，采矿未拆出伐木，故标为 null 而非 0',
+      nonAdditive: true,
+      units: '十亿美元 / 千人'
+    }
+  };
+
+  const beforeSnap = await ownerApi.snapshot();
+  const bundleInput = {
+    revision: beforeSnap.revision,
+    spaceId: 'economics',
+    title: '美国经济行业试点包',
+    reason: '将大杂烩拆为原子对象、显式关系与含缺失声明的底表',
+    bundle: {
+      records: [
+        { ref: 're', kind: 'object', title: '房地产、租赁（NAICS 53）', body: '含估算租金，占 GDP 13.7%。' },
+        { ref: 'mining', kind: 'object', title: '采矿（NAICS 21）', body: '非农就业单列缺失。' },
+        { ref: 'agri', kind: 'object', title: '农林渔猎（NAICS 11）', body: '非农口径不覆盖农业。' }
+      ],
+      updates: [
+        {
+          itemId: 'econ-data',
+          base: 'econ-data-v1',
+          title: '行业增加值与就业对照',
+          body: '保留缺失值为 null。',
+          payload: tableWithMissing
+        }
+      ],
+      relations: [
+        { from: 're', to: 'econ-data', type: '数据来源' },
+        { from: 'ref:mining', to: 'econ-data', type: '数据来源' },
+        { from: 'agri', to: 'economy', type: '属于经济体' }
+      ],
+      placements: [
+        { partId: 'econ-scope', member: 're' },
+        { partId: 'econ-scope', member: 'mining' },
+        { partId: 'econ-scope', member: 'agri' }
+      ],
+      checks: [
+        '为什么采矿和农林渔猎的非农就业列是缺失而不是 0？',
+        '房地产在经济体中属于哪个结构部分？'
+      ]
+    }
+  };
+
+  // Muse (read+propose) can submit a bundle proposal, cannot decide or create directly.
+  const proposedRes = await muse('propose', bundleInput);
+  assert.equal(proposedRes.isError, undefined);
+  const prop = proposedRes.structuredContent;
+  assert.equal(prop.kind, 'bundle');
+  assert.equal(prop.status, 'open');
+  assert.deepEqual(prop.counts, { records: 3, updates: 1, relations: 3, placements: 3, checks: 2 });
+
+  // While open, workspace items, relations, refs, and structure remain completely untouched.
+  const whileOpen = await ownerApi.snapshot();
+  assert.equal(whileOpen.state.items.length, beforeSnap.state.items.length);
+  assert.equal(whileOpen.state.relations.length, beforeSnap.state.relations.length);
+  assert.equal(whileOpen.state.spaces.find(s => s.id === 'economics').refs.length, beforeSnap.state.spaces.find(s => s.id === 'economics').refs.length);
+
+  // Compare returns full resolved bundle details.
+  const cmp = (await muse('compare_contribution', { id: prop.id })).structuredContent;
+  assert.equal(cmp.records.length, 3);
+  assert.equal(cmp.updates[0].stale, false);
+  assert.equal(cmp.relations[0].fromTitle, '房地产、租赁（NAICS 53）');
+  assert.equal(cmp.checks.length, 2);
+
+  // overview surfaces open bundle without crashing.
+  const ov = (await muse('workspace_overview')).structuredContent;
+  assert.ok(ov.pending.some(p => p.id === prop.id && p.kind === 'bundle'));
+
+  // read/propose cannot adopt or bypass via create_record.
+  assert.equal((await muse('decide_contribution', { revision: whileOpen.revision, proposalId: prop.id, status: 'adopted' })).isError, true);
+  assert.equal((await muse('create_record', { revision: whileOpen.revision, ...mainRecord })).isError, true);
+
+  // Reject invalid bundle (duplicate ref / unknown part without partName).
+  assert.equal((await muse('propose', {
+    revision: whileOpen.revision,
+    spaceId: 'economics',
+    reason: 'bad part',
+    bundle: { records: [{ ref: 'dup', kind: 'object', title: 'X', body: 'x' }], placements: [{ partId: 'missing-part', member: 'dup' }] }
+  })).isError, true);
+
+  // Owner rejects/keeps a second dummy bundle -> zero side effects.
+  const dummy = (await muse('propose', {
+    revision: whileOpen.revision,
+    spaceId: 'economics',
+    reason: 'discard me',
+    bundle: { records: [{ kind: 'observation', title: '临时观察', body: '不应落库' }] }
+  })).structuredContent;
+  const kept = (await owner('decide_contribution', { revision: dummy.revision, proposalId: dummy.id, status: 'kept' })).structuredContent;
+  assert.equal(kept.status, 'kept');
+  assert.equal((await ownerApi.snapshot()).state.items.some(i => i.versions[0].title === '临时观察'), false);
+
+  // Owner adopts the US Economy bundle atomically.
+  const adoptedRes = (await owner('decide_contribution', { revision: kept.revision, proposalId: prop.id, status: 'adopted' })).structuredContent;
+  assert.equal(adoptedRes.status, 'adopted');
+  assert.equal(adoptedRes.adopted.records.length, 3);
+  assert.equal(adoptedRes.adopted.updates.length, 1);
+  assert.equal(adoptedRes.adopted.relationIds.length, 3);
+  assert.ok(adoptedRes.adopted.structureRevisionId);
+
+  const afterAdopt = await ownerApi.snapshot();
+  const econSpace = afterAdopt.state.spaces.find(s => s.id === 'economics');
+  const econDataRef = econSpace.refs.find(r => r.itemId === 'econ-data');
+  const econDataVer = afterAdopt.state.items.find(i => i.id === 'econ-data').versions.find(v => v.id === econDataRef.versionId);
+  assert.equal(econDataVer.payload.rows[1][2], null);
+  assert.equal(econDataVer.payload.meta.nonAdditive, true);
+  assert.equal(afterAdopt.state.items.length, beforeSnap.state.items.length + 3);
+  assert.equal(afterAdopt.state.relations.length, beforeSnap.state.relations.length + 3);
+  const reId = adoptedRes.adopted.records.find(r => r.ref === 're').itemId;
+  const miningId = adoptedRes.adopted.records.find(r => r.ref === 'mining').itemId;
+  const headParts = econSpace.structure.revisions.find(r => r.id === econSpace.structure.head).parts;
+  assert.ok(headParts.find(pt => pt.id === 'econ-scope').members.includes(reId));
+
+  // Multi-framework coexistence: second bundle adds a SECOND framework part & relation over existing records (zero duplicates).
+  const fw2 = (await muse('propose', {
+    revision: afterAdopt.revision,
+    spaceId: 'economics',
+    title: '产业链视角叠加框架',
+    reason: '同一批行业实体共存于第二种关系组织框架',
+    bundle: {
+      relations: [{ from: reId, to: miningId, type: '建材上游依赖' }],
+      placements: [
+        { partId: 'value-chain', partName: '产业链视角', partNote: '与国民账户视角并存', member: reId, entry: true },
+        { partId: 'value-chain', member: miningId }
+      ]
+    }
+  })).structuredContent;
+  const fw2Adopted = (await owner('decide_contribution', { revision: fw2.revision, proposalId: fw2.id, status: 'adopted' })).structuredContent;
+  assert.equal(fw2Adopted.adopted.records.length, 0);
+  const finalSnap = await ownerApi.snapshot();
+  assert.equal(finalSnap.state.items.length, afterAdopt.state.items.length);
+  const finalParts = finalSnap.state.spaces.find(s => s.id === 'economics').structure.revisions.find(r => r.id === finalSnap.state.spaces.find(s => s.id === 'economics').structure.head).parts;
+  assert.ok(finalParts.find(pt => pt.id === 'econ-scope').members.includes(reId));
+  assert.ok(finalParts.find(pt => pt.id === 'value-chain').members.includes(reId));
+  assert.equal(finalParts.find(pt => pt.id === 'value-chain').entryId, reId);
+
+  // Stale base conflict (409) when a bundle targets an already-superseded version.
+  const staleBundle = (await muse('propose', {
+    revision: finalSnap.revision,
+    spaceId: 'economics',
+    reason: 'old base',
+    bundle: { updates: [{ itemId: 'econ-data', base: 'econ-data-v1', title: '旧基线', body: 'should fail' }] }
+  }));
+  assert.equal(staleBundle.isError, true);
+
+  // browserSave continues working cleanly after bundle adoption.
+  const saveRes = await fetch(running.origin + '/api/v1/workspace', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + ownerToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: finalSnap.revision, data: finalSnap.state })
+  });
+  assert.equal(saveRes.status, 200);
+  const savedAfter = await saveRes.json();
+  assert.equal(savedAfter.revision, finalSnap.revision);
+});

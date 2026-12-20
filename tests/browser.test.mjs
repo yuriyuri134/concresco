@@ -670,3 +670,103 @@ test('linked models propagate signed changes, conserve versioned inputs and repl
   assert.ok(D.reviewIndex(saved,sp).affected.has(run.id));
   assert.deepEqual(errors,[]);
 });
+
+test('browser reviews and adopts an MCP atomic bundle with null-safe tables, relations and reading view', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'concresco-bundle-'));
+  const paths = { directory: join(root, 'data'), access: join(root, 'access') };
+  const running = await startServer({ ...paths, port: 0, localBrowser: true, localActor: 'bundle-owner' });
+  t.after(async () => {
+    await new Promise(resolve => { running.server.close(resolve); running.server.closeAllConnections(); });
+    await rm(root, { recursive: true, force: true });
+  });
+  const ownerToken = await createCredential(paths.access, 'bundle-owner', allScopes);
+  const museToken = await createCredential(paths.access, 'muse-bundle', ['read', 'propose']);
+  const ownerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: ownerToken });
+  const seed = globalThis.ConcrescoDomain.seed();
+  const { revision } = await ownerApi.import(initialRevision, seed);
+
+  const muse = new Client({ name: 'muse-bundle', version: '1' });
+  t.after(() => muse.close());
+  await muse.connect(new StreamableHTTPClientTransport(new URL('/mcp', running.origin), {
+    requestInit: { headers: { Authorization: 'Bearer ' + museToken } }
+  }));
+
+  const proposed = await muse.callTool({
+    name: 'concresco_propose',
+    arguments: {
+      revision,
+      spaceId: 'economics',
+      title: '行业与缺值对照复合提案',
+      reason: '验证复合提案包在浏览器内的审查、采用与只读阅读视图呈现',
+      bundle: {
+        records: [
+          {
+            ref: 'overview',
+            kind: 'object',
+            title: '行业真实分布总览',
+            body: '按增加值与非农就业对照观察各行业分量。',
+            composition: { featured: true, views: [{ itemId: 'sector-tbl', mode: 'rank' }], basis: [] }
+          },
+          {
+            ref: 'sector-tbl',
+            kind: 'dataset',
+            title: '行业增加值与就业',
+            body: '缺失值用 null 表示，不冒充 0。',
+            payload: {
+              type: 'table',
+              columns: [
+                { name: '行业', type: 'text' },
+                { name: '增加值', type: 'number' },
+                { name: '就业', type: 'number' }
+              ],
+              rows: [
+                ['房地产', 4230, 2450],
+                ['采矿', 398.7, null]
+              ],
+              meta: {
+                source: 'BEA/BLS',
+                edition: '2025',
+                coverage: '试点 2 行',
+                missingNotes: '采矿未拆出伐木，故标记为缺失',
+                nonAdditive: true
+              }
+            }
+          }
+        ],
+        relations: [{ from: 'overview', to: 'sector-tbl', type: '依据数据' }],
+        placements: [
+          { partId: 'pilot-part', partName: '行业试点', partNote: '由复合提案新建的入口部分', member: 'overview', entry: true },
+          { partId: 'pilot-part', member: 'sector-tbl' }
+        ],
+        checks: ['为什么采矿就业显示缺失而非 0？']
+      }
+    }
+  });
+  assert.equal(proposed.isError, undefined);
+
+  const browser = await chromium.launch({ channel: process.env.CONCRESCO_BROWSER_CHANNEL || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.setDefaultTimeout(6000);
+
+  await page.goto(running.origin);
+  await page.getByText('行业与缺值对照复合提案').first().waitFor();
+  await page.getByRole('button', { name: '查看提案包' }).first().click();
+
+  await page.getByRole('heading', { name: '复合提案包' }).waitFor();
+  await page.getByText('行业真实分布总览').first().waitFor();
+  await page.getByText('采矿未拆出伐木，故标记为缺失').first().waitFor();
+  await page.getByText('为什么采矿就业显示缺失而非 0？').waitFor();
+  await page.getByRole('cell', { name: '—' }).first().waitFor();
+
+  await page.getByRole('button', { name: '在本空间采用整个提案包' }).click();
+  await page.getByRole('status').getByText(/已采用整个提案包/).waitFor();
+
+  await page.goto(running.origin + '/#read=economics');
+  await page.locator('.lens-rank').waitFor();
+  await page.locator('[data-look="axis"]').selectOption('就业');
+  await page.locator('.lens-rank .cell-missing').filter({ hasText: '缺失' }).waitFor();
+  assert.deepEqual(errors, []);
+});

@@ -570,7 +570,7 @@
     const k = keyOf(itemId, versionId);
     const chosen = numCols.some(x => x.i === ui.tableChartCol[k]) ? ui.tableChartCol[k] : numCols.at(-1).i;
     const labelCol = Math.max(0, payload.columns.findIndex(c => c.type === 'text'));
-    const maxAbs = Math.max(1, ...payload.rows.map(r => Math.abs(Number(r[chosen]) || 0)));
+    const maxAbs = Math.max(1, ...payload.rows.map(r => r[chosen] === null ? 0 : Math.abs(Number(r[chosen]) || 0)));
     return `<div class="tb-strip-wrap">
       <div class="toolbar">
         <strong>条形比例对照</strong>
@@ -579,7 +579,15 @@
         </select>
       </div>
       ${payload.rows.slice(0, 40).map(r => {
-        const val = Number(r[chosen]) || 0;
+        const raw = r[chosen];
+        if (raw === null) {
+          return `<div class="tb-strip-row">
+          <span>${h(short(r[labelCol] ?? '', 26))}</span>
+          <div class="tb-strip-bar"><u style="width:0%"></u></div>
+          <strong class="cell-missing">缺失</strong>
+        </div>`;
+        }
+        const val = Number(raw) || 0;
         const pct = Math.min(100, Math.abs(val) / maxAbs * 100);
         return `<div class="tb-strip-row">
           <span>${h(short(r[labelCol] ?? '', 26))}</span>
@@ -920,7 +928,7 @@
     const pinnedItem = ui.inquiryPinnedId ? findItem(ui.inquiryPinnedId) : null;
     const pinnedVer = pinnedItem ? (findVer(pinnedItem.id, ui.inquiryPinnedVersionId) || pinnedItem.versions.at(-1)) : null;
 
-    const proposals = state.proposals.filter(p => p.itemId === targetItem.id);
+    const proposals = state.proposals.filter(p => p.kind !== 'bundle' && p.itemId === targetItem.id);
     const references = proposals.flatMap(p => (p.citations || []).flatMap(c => {
       const incoming = c.versionId === targetVer.id;
       if (!incoming && p.next !== targetVer.id) return [];
