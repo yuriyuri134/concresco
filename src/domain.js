@@ -87,6 +87,11 @@ function validate(x){
  // A response is an independent record. Its original citation never follows an adoption pointer.
  for(const i of x.items) for(const v of i.versions) {
    checkComposition(i,v,it);
+   if(v.payload?.type==='formula-model' && v.payload.chain!==undefined){
+     globalThis.ConcrescoModels.chainSpec(v.payload,x);
+     if(v.payload.chain.source.itemId===i.id)throw Error('传导源不能引用自身。');
+     globalThis.ConcrescoModels.transmit(v.payload,{},x);
+   }
    if(v.journey!==undefined){
      if(v.payload!==undefined)throw Error('请在独立文字记录中撰写发展脉络。');
      validateJourney(v.journey,it,i,v);
@@ -170,11 +175,20 @@ function validateStructure(s,allIds){
 // A reading uses one adopted space structure and its pinned record versions.
 // Never follow a newer draft implicitly, including when resolving a shared member.
 function readingContext(state,space,focus,partId){
-  const parts=space?.structure?.revisions.find(r=>r.id===space.structure.head)?.parts||[];
-  const root=parts.find(p=>p.entryId && p.members.includes(p.entryId));
-  if(!root)return null;
+  const structure=space?.structure?.revisions.find(r=>r.id===space.structure.head)?.parts||[];
+  if(!structure.length)return null;
   const records=new Map(state.items.map(i=>[i.id,i]));
   const adopted=new Map(space.refs.map(r=>[r.itemId,records.get(r.itemId)?.versions.find(v=>v.id===r.versionId)]));
+  // Project saved runs next to their model until a reader places them explicitly.
+  const assigned=new Set(structure.flatMap(p=>p.members));
+  const parts=structure.map(p=>({...p,members:[...p.members]}));
+  for(const [key,v] of adopted){
+    if(!assigned.has(key)&&v?.payload?.type==='run'){
+      parts.find(p=>p.members.includes(v.payload.modelRef.itemId))?.members.push(key);
+    }
+  }
+  const root=parts.find(p=>p.entryId&&p.members.includes(p.entryId));
+  if(!root)return null;
   const sections=parts.filter(p=>p.members.some(id=>adopted.has(id)));
   const active=sections.find(p=>p.id===partId && p.members.includes(focus))||
     sections.find(p=>p.members.includes(focus))||root;
@@ -218,6 +232,7 @@ function checkComposition(owner,version,lookup){
 }
 function evidenceOf(v){
   const p=v.payload,refs=[...(v.composition?.basis||[])];
+  if(p?.type==='formula-model'&&p.chain)refs.push(p.chain.source,p.chain.table);
   if(p?.type==='run')refs.push(p.modelRef,...(p.inputRefs||[]));
   if(p?.type==='table'&&p.run)refs.push(p.run.input);
   return refs;

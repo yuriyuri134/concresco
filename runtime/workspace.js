@@ -697,7 +697,11 @@ export function createWorkspace(store, { publications } = {}) {
         const input = parse(saveRunInput, data);
         const modelItem = find(state.items, input.modelItemId);
         const modelVersion = find(modelItem.versions, input.modelVersionId);
-        const inputRefs = input.inputRefs ?? [];
+        const inputRefs = [...(input.inputRefs ?? [])];
+        for (const r of globalThis.ConcrescoModels.chainRefs(modelVersion.payload)) {
+          if(!inputRefs.some(ir=>ir.itemId===r.itemId && ir.versionId===r.versionId))
+            inputRefs.push({itemId:r.itemId,versionId:r.versionId});
+        }
         for (const ir of inputRefs) {
           find(find(state.items, ir.itemId).versions, ir.versionId);
         }

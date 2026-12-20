@@ -496,6 +496,7 @@ const ObjectReading=(()=>{
       return delta.length?delta.length+' 处数据变动。'+delta.slice(0,4).join('，'):'表格数据未变，请核对说明。';
     }
     if(x.type==='formula-model'){
+      if(x.chain||y.chain)return '传导关系已修订。复查源模型、单位、入口和系数表所用的版本。';
       const prev=ConcrescoModels.evaluateFormulaModel(x),next=ConcrescoModels.evaluateFormulaModel(y);
       return next.outputs.flatMap(o=>{
         const old=prev.outputs.find(q=>q.id===o.id&&q.unit===o.unit);
@@ -517,6 +518,8 @@ const ObjectReading=(()=>{
       return `<p>${link(s,q.itemId,name)}　${numberOf(q.itemId,q.versionId)} → ${to?numberOf(q.itemId,to.id):'已移出'}</p>
         <p>${h(difference(from,to))}</p>`;
     }).join('');
+    if(v.payload?.chain&&issues.length)return `<div class="depth-evidence pending"><strong>待复核 · 当前计算仍按原版本</strong>${changes}
+      <button class="small" data-act="vx-fm-edit" data-id="${h(c.id)}" data-ver="${h(v.id)}">重选输入并建立新版本</button></div>`;
     return `${info?.basis.length?`<div class="depth-evidence ${issues.length?'pending':''}"><strong>${tag}</strong>
       ${changes}
       <details><summary>依据与版本 · ${info.basis.length}</summary>
@@ -566,7 +569,7 @@ const ObjectReading=(()=>{
     const missing=views.filter(t=>t!==model&&!parts.includes(t)&&!tables.includes(t));
     return charts(s,c,tables)+(parts.length?`<section class="depth-parts"><h3>展开内部构成</h3>${parts.map((t,i)=>
       `<div><b>${String(i+1).padStart(2,'0')}</b><span>${link(s,t.itemId)}<small>${h(short(get(t).body.split('\n')[0],102))}</small></span></div>`).join('')}</section>`:'')+
-      (model?`<div class="depth-lab"><p>${link(s,model.itemId,'打开模型与假设 ↗')}</p>${ConcrescoViews.renderFormulaWorkspace(model.itemId,get(model).id,get(model).payload)}</div>`:'')+
+      (model?`<div class="depth-lab"><p>${link(s,model.itemId,'打开模型与假设 ↗')}</p>${ConcrescoViews.renderFormulaWorkspace(model.itemId,get(model).id,get(model).payload,state,s)}</div>`:'')+
       (missing.length?`<p class="notice warn">${missing.length} 项构成已移出或类型变化，请重新编排。</p>`:'');
   }
   function edit(key){
@@ -763,7 +766,7 @@ function readPage(){
     </div>`).join('')}
     <button class="textlink" data-act="struct-edit">编辑导读与结构</button>
   </nav>`;
-  const tool=p?.type==='formula-model'?ConcrescoViews.renderFormulaWorkspace(id,v.id,p)
+  const tool=p?.type==='formula-model'?ConcrescoViews.renderFormulaWorkspace(id,v.id,p,state,s)
     :p?.type==='table'?tabMarkup(p,p.rows.length)
     :p?.type==='run'?ConcrescoViews.renderRunSnapshotCard(vxCtx(),item(id),v,s.id)
     :readComparison(s,c,pos.year);

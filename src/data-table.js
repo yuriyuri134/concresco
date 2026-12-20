@@ -1,7 +1,7 @@
 'use strict';
 // Native table representation is a prototype domain adapter, not a universal record schema.
 function validatePayload(p){
- if(!p||p.type!=='table'||!Array.isArray(p.columns)||!Array.isArray(p.rows)||p.columns.length<1||p.columns.length>30||p.rows.length>2000)throw Error('数据表结构无效（最多 30 列、2000 行）。');
+ if(!p||p.type!=='table'||!Array.isArray(p.columns)||!Array.isArray(p.rows)||p.columns.length<1||p.columns.length>100||p.rows.length>2000)throw Error('数据表结构无效（最多 100 列、2000 行）。');
  const names=new Set();for(const c of p.columns){if(!c||typeof c.name!=='string'||!c.name.trim()||c.name.length>100||names.has(c.name)||!['text','number'].includes(c.type))throw Error('列名须唯一且非空，类型须为 text 或 number。');names.add(c.name);}
  for(const row of p.rows){if(!Array.isArray(row)||row.length!==p.columns.length)throw Error('每行必须与列数一致。');row.forEach((cell,j)=>{if(p.columns[j].type==='number'?!Number.isFinite(cell):typeof cell!=='string'||cell.length>2000||/[\t\r\n]/.test(cell))throw Error('单元格类型不匹配；文本不能包含制表符或换行，数值必须有限。');});}
  if(p.run!==undefined){const r=p.run;if(!r||!['summary','multiplier'].includes(r.operation)||r.engine!=='concresco-table-v1'||!r.input||typeof r.input.itemId!=='string'||typeof r.input.versionId!=='string'||!Array.isArray(r.columns)||!r.columns.every(n=>Number.isInteger(n)&&n>=0)||typeof r.at!=='string')throw Error('计算来源格式无效。');}

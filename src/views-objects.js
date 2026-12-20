@@ -424,7 +424,92 @@
       <button type="button" class="small" style="width:100%" data-act="vx-go-bridges">作为可借用模型前往世界之间 →</button>`;
   }
 
-  function renderFormulaWorkspace(itemId, versionId, payload) {
+  const flowNum=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:3});
+  function scenarioParams(p,k) {
+    const self=ui.modelOverride[k]||{};
+    if(!p?.chain)return self;
+    const src=p.chain.source;
+    return {values:{...self.values},source:{...ui.modelOverride[keyOf(src.itemId,src.versionId)]?.values}};
+  }
+  function linkedView(state,id,ver,p) {
+    const c=p.chain,k=keyOf(id,ver);
+    const {origin,matrix,src,target,out,driver}=M().chainSpec(p,state);
+    const r=M().transmit(p,scenarioParams(p,k),state);
+    const attr=`data-id="${h(id)}" data-ver="${h(ver)}"`;
+    const slider=(inp,isSource)=>{
+      const value=(isSource?r.chain.sourceValues:r.values)[inp.id];
+      return `<label class="fm-slider"><span class="fm-slider-top">${h(inp.label)}
+        <output>${flowNum(value)} ${h(inp.unit||'')}</output></span>
+        <input type="range" data-chain-var="${h(inp.id)}" data-up="${isSource?'1':'0'}" ${attr} min="${inp.min}" max="${inp.max}" step="${inp.step}" value="${value}"></label>`;
+    };
+    const picked=src.inputs.filter(v=>c.controls?.includes(v.id));
+    const rest=src.inputs.filter(v=>!picked.includes(v));
+    const ref=(v,a)=>`<button class="small" data-act="vx-open-inquiry" data-id="${h(a.itemId)}" data-ver="${h(a.versionId)}">${h(v.title)} ↗</button>`;
+    return `<section class="fm-card relay">
+      <h3>${h(p.title)}</h3><p>${h(p.description||'')}</p>
+      <div class="relay-options actions">${(c.presets||[]).map((t,i)=>`<button class="small" data-act="vx-preset" data-index="${i}" ${attr}>${h(t.label)}</button>`).join('')}
+      <button class="small" data-act="vx-preset" data-index="-1" ${attr}>恢复基线</button></div>
+      <div class="relay-flow">
+        <div><h4>01　改变上游条件</h4>${picked.map(i=>slider(i,true)).join('')}
+        ${rest.length?`<details ${picked.length?'':'open'}><summary>上游参数 · ${rest.length}</summary>${rest.map(i=>slider(i,true)).join('')}</details>`:''}
+        <small>${h(out.label)} 的变化 → ${h(target.label)}</small></div>
+        <div><h4>02　决定传递多少</h4>${p.inputs.filter(i=>i!==target).map(i=>slider(i,false)).join('')}
+        <small>${h(driver.label)} → ${h(c.entry)}</small></div>
+      </div>
+      <div class="relay-live">${flowReport(r,p,state)}</div>
+      <details class="fm-notes"><summary>追溯输入、换算公式与系数表</summary>
+      <p>${ref(origin,c.source)} ${ref(matrix,c.table)}</p>
+      <p>${p.inputs.map(x=>h(x.id)+' = '+h(x.label)).join('，')}</p>
+      ${p.formulas.map(f=>`<p>${h(f.label)} · ${h(f.id)} = ${h(f.expr)}</p>`).join('')}
+      <p>系数表每一列代表一个发出需求的对象，每一行代表接收方。每轮将上一轮各项乘以对应列，逐行相加，再累计各轮。各项测量值分别由累计量乘以该行测量系数得到。</p></details>
+      <p class="notice">${h(p.assumptions||'请核对固定系数的适用范围。')}</p>
+      <div class="actions"><button class="small primary" data-act="vx-save-run" data-engine="formula-model" ${attr}>＋ 保存运行快照</button>
+        <button class="small" data-act="vx-fm-edit" ${attr}>编辑公式规则</button></div>
+    </section>`;
+  }
+  function flowReport(r,p,state) {
+    const f=flowNum,d=r.chain,{t,offset,seed,out}=M().chainSpec(p,state);
+    const u=h(d.unit),cells=(arr,tag='td')=>arr.map(v=>`<${tag}>${h(v)}</${tag}>`).join('');
+    const rank=d.rows.map((r,i)=>({...r,i})).sort((a,b)=>Math.abs(b.total)-Math.abs(a.total));
+    const top=rank.filter(x=>x.i!==seed&&x.total!==0).slice(0,6);
+    const first=d.rounds[1],later=d.gross-first-d.shock;
+    const bar=(label,v,max)=>`<div class="relay-bar"><span>${h(label)}</span><i><b style="width:${100*Math.abs(v)/(max||1)}%"></b></i><strong>${f(v)}</strong></div>`;
+    const names=d.metrics.map(m=>m.name);
+    return `<div class="relay-track" aria-live="polite"><div>${h(out.label)} · ${f(d.before)} → ${f(d.after)} ${h(out.unit)}</div>
+      ${r.outputs.map(o=>`<div>${h(o.label)}<b>${h(flowNum(o.value))} ${h(o.unit)}</b></div>`).join('')}</div>
+      <h4>03　沿关系逐轮传递 · ${u}</h4>
+      ${!d.shock?'<p class="relay-zero">传入量为零。上游条件即使改变，也未形成下游增量。</p>':''}
+      <div class="relay-sums">
+        ${[...d.metrics,{name:'累计流量',total:d.gross,direct:d.shock}].map(m=>`<div>${h(m.name)}<strong>${f(m.total)}</strong><small>直接 ${f(m.direct)}<br>间接 ${f(m.total-m.direct)}</small></div>`).join('')}
+      </div>
+      <p class="subtitle">以上各项分别计算，不能相加。累计流量含中间交易。</p>
+      <div class="relay-rounds">
+        ${[p.chain.entry+' · 起点','首轮需求','后续各轮合计'].map((a,i)=>bar(a,[d.shock,first,later][i],Math.max(Math.abs(d.shock),Math.abs(first),Math.abs(later)))).join('')}
+      </div>
+      ${top.length?`<h4>起点以外，哪些对象受影响最大？</h4>
+      <p class="subtitle">按累计流量绝对值排序 · ${u}</p>
+      ${top.map(x=>bar(x.name,x.total,Math.abs(top[0].total))).join('')}`:''}
+      <details><summary>查看全部 ${d.rows.length} 项与传递路径</summary>
+        <div class="table-scroll"><table class="native-table"><thead><tr>${cells(['对象','起点','首轮','累计',...names],'th')}</tr></thead>
+        <tbody>${rank.map(x=>`<tr><td><details><summary>${h(x.name)}</summary>
+          ${d.rows.map((other,j)=>({from:other.name,v:t.rows[x.i][offset+j]*other.total})).filter(a=>a.v)
+            .sort((a,b)=>Math.abs(b.v)-Math.abs(a.v)).slice(0,5).map(a=>`<div>← ${h(a.from)}　${f(a.v)}</div>`).join('')||'没有传入量'}
+          </details></td>${cells([x.direct,x.first,x.total,...x.measures].map(f))}</tr>`).join('')}</tbody></table></div>
+        <small>展开行名查看传入最多的五项。首轮已包含在累计值内。金额按显示精度四舍五入。</small></details>
+      <details><summary>逐轮核对 · ${d.rounds.length-1} 轮</summary>
+        <p>${d.rounds.map((v,i)=>`${i?'第 '+i+' 轮':'起点'}　${f(v)}`).join(' → ')}</p>
+        <p>这是层层采购的分解，各轮没有指定日历时间。余项绝对值上界 ${d.tail.toExponential(2)} ${u}。</p></details>`;
+  }
+
+
+  function renderFormulaWorkspace(itemId, versionId, payload,state,space) {
+    if(payload.chain)return linkedView(state,itemId,versionId,payload);
+    const downstream=(space?.refs||[]).flatMap(ref=>{
+      const ver=state.items.find(i=>i.id===ref.itemId)?.versions.find(v=>v.id===ref.versionId);
+      const src=ver?.payload?.chain?.source;
+      if(src?.itemId!==itemId||src.versionId!==versionId)return [];
+      return [`<a class="relay-link" href="#${h(new URLSearchParams({read:space.id,focus:ref.itemId}).toString())}">带着当前参数继续推演 · ${h(ver.title)} →</a>`];
+    }).join('');
     const k = keyOf(itemId, versionId);
     const ov = ui.modelOverride[k] || {};
     const evalRes = M().evaluateFormulaModel(payload, ov);
@@ -440,6 +525,7 @@
           <button type="button" class="small primary" data-act="vx-save-run" data-id="${h(itemId)}" data-ver="${h(versionId)}" data-engine="formula-model">＋ 保存运行快照</button>
         </div>
       </div>
+      ${downstream}
       <div class="fm-grid">
         <div>
           <div class="ax-tag">输入参数</div>
@@ -657,6 +743,7 @@
       ${fresh.stale ? `<div class="notice warn">${h(fresh.reasons.join('；'))}</div>` : ''}
       <div class="actions">
         <button type="button" class="small" data-act="vx-run-compare" data-id="${h(item.id)}" data-ver="${h(ver.id)}">古今对照</button>
+        ${p.result.chain?`<button type="button" class="small" data-act="vx-restore-chain" data-id="${h(item.id)}" data-ver="${h(ver.id)}">按当时条件重算</button>`:''}
         <button type="button" class="small" data-act="vx-run-reopen" data-id="${h(p.modelRef.itemId)}" data-ver="${h(p.modelRef.versionId)}">打开原模型</button>
         <button type="button" class="small" data-act="vx-open-inquiry" data-id="${h(item.id)}" data-ver="${h(ver.id)}">在研究台查看</button>
       </div>
@@ -881,7 +968,7 @@
           </div>
           ${embeddedModel.payload.type === 'state-model' ? renderStateModelWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
             : embeddedModel.payload.type === 'constraint-flow' ? renderConstraintFlowWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
-            : embeddedModel.payload.type === 'formula-model' ? renderFormulaWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
+            : embeddedModel.payload.type === 'formula-model' ? renderFormulaWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload,state)
             : renderBoundaryWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)}
         </div>`
       : '';
@@ -1045,7 +1132,7 @@
         if (p.type === 'boundary-model') runner = renderBoundaryWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'constraint-flow') runner = renderConstraintFlowWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'state-model') runner = renderStateModelWorkspace(activeItem.id, activeVer.id, p);
-        else if (p.type === 'formula-model') runner = renderFormulaWorkspace(activeItem.id, activeVer.id, p);
+        else if (p.type === 'formula-model') runner = renderFormulaWorkspace(activeItem.id, activeVer.id, p,state);
         else if (p.type === 'query-tool') {
           if (!ui.queryStartId || !state.items.some(i => i.id === ui.queryStartId)) ui.queryStartId = state.items[0]?.id || '';
           runner = renderQueryRunner(ctx, ui.queryStartId, p.steps, { toolItemId: activeItem.id, toolVersionId: activeVer.id });
@@ -1441,12 +1528,28 @@
     const formulaText = cur
       ? cur.formulas.map(f => [f.id, f.label, f.expr, f.unit || ''].join('|')).join('\n')
       : 'k|支出乘数|1 / (1 - c)|倍\ndY|产出变化|dG * k|单位';
+    const optionsFor=type=>[['','不连接'],...ctx.state.items.flatMap(i=>i.versions.flatMap((v,n)=>
+      v.payload?.type===type&&!v.payload.chain&&i.id!==itemId ? [[JSON.stringify([i.id,v.id]),v.title+' · v'+(n+1)]]:[]))];
+    const selected=r=>r?JSON.stringify([r.itemId,r.versionId]):'';
+    const c=cur?.chain;
     ctx.modal(existingVer ? '编辑公式模型（创建新版本）' : '新建公式模型', `
       <p class="desc">使用受控安全表达式（支持 + - * / % ^ 比较 逻辑 三目 及 min/max/abs/round/floor/ceil/sqrt/clamp/if）。</p>
       ${ctx.field('模型名称', 'title', cur?.title || '自定义公式模型', 'input', 'required maxlength="160"')}
       ${ctx.field('说明', 'description', cur?.description || '', 'input', 'maxlength="2000"')}
       ${ctx.field('输入参数（每行：id|名称|默认值|最小值|最大值|步长|单位）', 'inputs', inputText, 'textarea', 'required style="min-height:95px"')}
       ${ctx.field('计算公式（每行：id|名称|表达式|单位，可引用前序公式）', 'formulas', formulaText, 'textarea', 'required style="min-height:95px"')}
+      <details class="relay-edit" ${c?'open':''}><summary>连接上游模型与传导系数表</summary>
+      <p>将上游输出相对初始值的变化量接到本模型的一个输入，初值填 0，单位要相同。用公式把它换算成传入量。取消连接时清空两个选择框。</p>
+      ${ctx.selectField('上游公式版本','sourceRef',optionsFor('formula-model'),selected(c?.source))}
+      ${ctx.field('上游输出变量','sourceKey',c?.output||'')}
+      ${ctx.field('接收变化的输入变量','targetKey',c?.target||'')}
+      ${ctx.field('传入量的公式变量（需有单位）','driverKey',c?.driver||'')}
+      ${ctx.selectField('系数表版本','matrixRef',optionsFor('table'),selected(c?.table))}
+      <p>表格顺序为名称、1 至 6 列测量系数、与行名同序的各对象列。每列记录该对象每增加一个单位给各行带来的需求，列绝对值之和需小于 1。</p>
+      ${ctx.field('从哪一行开始（完整行名）','entryKey',c?.entry||'')}
+      ${ctx.field('优先显示的上游变量（逗号分隔）','controls',(c?.controls||[]).join(','))}
+      ${ctx.field('快捷情景（可选 JSON 数组，每项含 label、source 和 values）','scenarios',JSON.stringify(c?.presets||[],null,2),'textarea')}
+      </details>
       ${ctx.field('假设与局限', 'assumptions', cur?.assumptions || '', 'textarea', 'maxlength="4000"')}
       ${!existingItem ? ctx.selectField('所属空间', 'spaceId', [['', '独立模型'], ...ctx.state.spaces.map(s => [s.id, s.name])], ctx.space(ctx.current)?.id || '') : ''}
     `, ctx.submitFoot(existingVer ? '保存为新版本' : '创建公式模型'), async f => {
@@ -1464,6 +1567,14 @@
         return { id, label, expr, ...(unit ? { unit } : {}) };
       });
       const payload = { type: 'formula-model', title, ...(description ? { description } : {}), ...(assumptions ? { assumptions } : {}), inputs, formulas };
+      if(f.get('sourceRef')||f.get('matrixRef')){
+        if(!f.get('sourceRef')||!f.get('matrixRef'))throw Error('请同时选择上游模型和系数表。');
+        const ref=name=>{const [itemId,versionId]=JSON.parse(f.get(name));return {itemId,versionId};};
+        payload.chain={source:ref('sourceRef'),table:ref('matrixRef'),output:trim(f.get('sourceKey')),target:trim(f.get('targetKey')),
+          driver:trim(f.get('driverKey')),entry:trim(f.get('entryKey')),controls:trim(f.get('controls')).split(/[,，]/).map(x=>x.trim()).filter(Boolean),
+          presets:JSON.parse(f.get('scenarios')||'[]')};
+        M().transmit(payload,{},ctx.state);
+      }
       M().checkFormulaModel(payload);
       if (existingItem) {
         const res = await persistRevision(ctx, existingItem.id, existingVer.id, title, existingVer.body, payload, '编辑公式模型规则', '已创建公式模型新版本，旧运行已待复核。');
@@ -1695,6 +1806,7 @@
     const startItemId = engine === 'query-tool' ? ui.queryStartId : undefined;
     const mi = ctx.state.items.find(i => i.id === itemId);
     const mv = mi?.versions.find(v => v.id === versionId);
+    if(mv?.payload?.chain)Object.assign(params,scenarioParams(mv.payload,k));
     const modelTitle = mv?.title || itemId;
     if (ctx.workspace.enabled) {
       if (ctx.workspace.busy || ctx.workspace.dirty) throw Error('请先完成当前保存。');
@@ -1714,7 +1826,7 @@
     }
     const evaluated = M().evaluateModelPayload(ctx.state, mv, { params, startItemId });
     const runPayload = {
-      type: 'run', engine: evaluated.engine,
+      type: 'run', engine: evaluated.engine, inputRefs:M().chainRefs(mv.payload),
       modelRef: { itemId, versionId }, params: { ...params, ...(startItemId ? { startItemId } : {}) },
       summary: evaluated.summary, result: evaluated.result, at: new Date().toISOString()
     };
@@ -1849,6 +1961,13 @@
       case 'vx-new-flow': openNewFlowDialog(ctx); return true;
       case 'vx-f-edit': openEditFlowDialog(ctx, id, ver); return true;
       case 'vx-new-formula': openFormulaEditor(ctx); return true;
+      case 'vx-preset': {
+        const p=state.items.find(i=>i.id===id).versions.find(v=>v.id===ver).payload;
+        const c=p.chain, preset=c.presets?.[Number(el.dataset.index)];
+        ui.modelOverride[keyOf(id,ver)]={values:{...preset?.values}};
+        ui.modelOverride[keyOf(c.source.itemId,c.source.versionId)]={values:{...preset?.source}};
+        ctx.renderMain();return true;
+      }
       case 'vx-fm-reset':
         delete ui.modelOverride[keyOf(id, ver)];
         ctx.renderMain();
@@ -1861,6 +1980,16 @@
       case 'vx-map-instantiate': void instantiateFromMapping(ctx, id, ver).catch(e => ctx.toast(e.message)); return true;
       case 'vx-save-run': void saveRunAction(ctx, id, ver, el.dataset.engine).catch(e => ctx.toast(e.message)); return true;
       case 'vx-run-compare': openRunCompareModal(ctx, id, ver); return true;
+      case 'vx-restore-chain': {
+        const run=state.items.find(i=>i.id===id)?.versions.find(v=>v.id===ver)?.payload;
+        const m=run.modelRef;
+        const p=state.items.find(i=>i.id===m.itemId)?.versions.find(v=>v.id===m.versionId)?.payload;
+        if(!p?.chain){ctx.toast('找不到原传导模型');return true;}
+        const src=p.chain.source;
+        ui.modelOverride[keyOf(src.itemId,src.versionId)]={values:{...run.params.source}};
+        ui.modelOverride[keyOf(m.itemId,m.versionId)]={values:{...run.params.values}};
+        return handleAction(ctx,'vx-run-reopen',m.itemId,m.versionId,el);
+      }
       case 'vx-run-reopen':
         ui.modelId = id; ui.modelVersionId = ver;
         ui.modelFilter = state.items.find(i => i.id === id)?.versions.find(v => v.id === ver)?.payload?.type || 'all';
@@ -2009,6 +2138,20 @@
       if (rib) rib.innerHTML = renderConstraintFlowSvg(mv.payload, evalRes);
       const det = document.getElementById('vx-flow-detail');
       if (det) det.innerHTML = renderConstraintFlowDetail(id, ver, mv.payload, evalRes);
+      return;
+    }
+    if(e.target.matches('[data-chain-var]')){
+      const {id,ver,up,chainVar}=e.target.dataset;
+      const p=ctx.state.items.find(i=>i.id===id).versions.find(v=>v.id===ver).payload;
+      const src=p.chain.source,k=keyOf(id,ver);
+      const ov=(ui.modelOverride[up==='1'?keyOf(src.itemId,src.versionId):k]||={});
+      (ov.values||={})[chainVar]=Number(e.target.value);
+      const box=e.target.closest('.relay'), output=box.querySelector('.relay-live');
+      const unit=(up==='1'?M().chainSpec(p,ctx.state).src:p).inputs.find(i=>i.id===chainVar).unit;
+      e.target.closest('label').querySelector('output').textContent=flowNum(Number(e.target.value))+' '+(unit||'');
+      try{
+        output.innerHTML=flowReport(M().transmit(p,scenarioParams(p,k),ctx.state),p,ctx.state);
+      }catch(error){output.textContent=error.message;}
       return;
     }
     if (e.target.matches('[data-vx-fm-input]')) {

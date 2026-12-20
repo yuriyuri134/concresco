@@ -641,6 +641,7 @@
       for (const v of item.versions || []) {
         const pl = v.payload;
         if (!pl) continue;
+        for (const ref of chainRefs(pl)) out.push({from:item.id,to:ref.itemId,type:'传导输入'});
         if (pl.type === 'run') {
           if (pl.modelRef?.itemId && pl.modelRef.itemId !== item.id) {
             out.push({ from: item.id, to: pl.modelRef.itemId, type: '运行依赖' });
@@ -746,7 +747,85 @@
     return p;
   }
 
-  function evaluateFormulaModel(p, override = {}) {
+  // A linked formula converts a change in an upstream output to a net impulse.
+  // A[i,j] is the amount required from i per unit of j. Repeated purchases
+  // circulate, so stop only when a bound on all remaining rounds is small.
+  function chainRefs(p) {
+    return p?.type === 'formula-model' && p.chain ? [p.chain.source, p.chain.table] : [];
+  }
+  function chainSpec(p, state) {
+    const c=p.chain;
+    assert(isObj(c) && isRef(c.source) && isRef(c.table), '传导需要固定源模型和系数表的版本。');
+    const target=p.inputs.find(x=>x.id===c.target), driver=p.formulas.find(x=>x.id===c.driver);
+    assert(target?.value===0 && driver && driver.unit && isStr(c.entry,1,100), '传导输入的初值须为 0，输出需标明单位和起点。');
+    assert(Array.isArray(c.presets||[]) && (c.presets||[]).length<=12,'情景过多。');
+    const resolve=r=>state.items.find(i=>i.id===r.itemId)?.versions.find(v=>v.id===r.versionId);
+    const origin=resolve(c.source), matrix=resolve(c.table);
+    const src=origin?.payload,t=matrix?.payload;
+    assert(src?.type==='formula-model' && !src.chain && t?.type==='table', '请连接独立公式模型和原生系数表的确切版本。');
+    const out=src.formulas.find(f=>f.id===c.output);
+    assert(out && out.unit && out.unit===target.unit,'上下游变量不存在或单位不符。');
+    const n=t.rows.length,offset=t.columns.length-n;
+    assert(n>0&&n<=90&&offset>=2&&offset<=7&&t.columns[0].type==='text'&&t.columns.slice(1).every(x=>x.type==='number'),
+      '系数表需包含名称、1 至 6 列测量系数，以及按行名排列的方阵。');
+    assert(t.rows.every((r,i)=>r[0]===t.columns[offset+i].name), '方阵列名及顺序必须与首列各行一致。');
+    const seed=t.rows.findIndex(r=>r[0]===c.entry);
+    assert(seed>=0,'起点未出现在系数表中。');
+    const norm=Math.max(...t.rows.map((_,j)=>t.rows.reduce((a,row)=>a+Math.abs(row[offset+j]),0)));
+    assert(norm<1,'每列传导系数绝对值之和必须小于 1，无法保证收敛。');
+    assert(!c.controls||(Array.isArray(c.controls)&&c.controls.length<=16&&c.controls.every(id=>src.inputs.some(i=>i.id===id))),'请核对上游控件变量名。');
+    for(const preset of c.presets||[]){
+      assert(isObj(preset)&&isStr(preset.label,1,60),'请填写情景名称。');
+      for(const [group,inputs] of [[preset.source,src.inputs],[preset.values,p.inputs.filter(i=>i!==target)]]){
+        assert(isObj(group)&&Object.entries(group).every(([id,v])=>inputs.some(x=>x.id===id&&Number.isFinite(v)&&v>=x.min&&v<=x.max)), '情景参数不存在或超界。');
+      }
+    }
+    return {origin,matrix,src,t,n,offset,seed,target,driver,out,norm};
+  }
+  function transmit(p,params,state) {
+    const c=p.chain;
+    const {src,t,n,offset,seed,target,driver,out,norm}=chainSpec(p,state);
+    const before=evaluateFormulaModel(src),after=evaluateFormulaModel(src,{values:params.source});
+    const read=r=>r.outputs.find(o=>o.id===c.output).value;
+    const delta=round(read(after)-read(before));
+    assert(!Object.hasOwn(params.values||{},target.id),'传导输入由源模型决定。');
+    assert(delta>=target.min&&delta<=target.max,'上游变化超出目标输入范围，请先扩展范围。');
+    const result=evaluateFormulaModel(p,{values:{...params.values,[target.id]:delta}},true);
+    assert(result.outputs.every(o=>Number.isFinite(o.value)), '传导各项须为有限数值。');
+    const shock=result.outputs.find(o=>o.id===driver.id).value;
+    assert(Number.isFinite(shock),'传导量必须为有限数值。');
+    const initial=t.rows.map((_,i)=>i===seed?shock:0);
+    const l1=x=>x.reduce((a,b)=>a+Math.abs(b),0);
+    const sum=x=>x.reduce((a,b)=>a+b,0);
+    const x=initial.slice(), rounds=[shock];
+    let term=initial, first=x.map(()=>0),tail=0;
+    for(let k=1;k<=512;k++){
+      term=t.rows.map(row=>term.reduce((v,z,j)=>v+row[offset+j]*z,0));
+      if(k===1)first=term;
+      for(let i=0;i<n;i++)x[i]+=term[i];
+      rounds.push(round(sum(term)));
+      tail=l1(term)*norm/(1-norm);
+      if(tail<=Math.max(1,Math.abs(shock))*1e-10)break;
+      assert(k<512,'传导在 512 轮内未收敛，拒绝给出合计。');
+    }
+    const metrics=t.columns.slice(1,offset).map((col,j)=>({
+      name:col.name, direct:round(shock*t.rows[seed][j+1]),
+      total:round(sum(t.rows.map((r,i)=>r[j+1]*x[i])))
+    }));
+    const rows=t.rows.map((r,i)=>({name:r[0],direct:initial[i],first:round(first[i]),total:round(x[i]),
+      measures:metrics.map((_,j)=>round(r[j+1]*x[i]))}));
+    assert(metrics.every(m=>Number.isFinite(m.total)&&Number.isFinite(m.direct))&&rows.every(r=>Number.isFinite(r.total)&&r.measures.every(Number.isFinite)), '传导计算超出数值范围。');
+    const unit=driver.unit;
+    result.chain={sourceValues:after.values,before:read(before),after:read(after),delta,unit,shock,rounds,tail,
+      gross:round(sum(x)),metrics,rows};
+    result.summary=`${out.label} ${read(before)} → ${read(after)} ${out.unit}，${driver.label} ${shock} ${unit}。累计流量 ${result.chain.gross} ${unit}。`+
+      metrics.map(m=>`${m.name} ${m.total} ${unit}`).join('，')+'。';
+    return result;
+  }
+
+
+  function evaluateFormulaModel(p, override = {}, linked = false) {
+    assert(!p.chain||linked,'请在工作区中求值，传导需要读取固定版本。');
     checkFormulaModel(p);
     const values = {};
     const env = {};
@@ -788,7 +867,7 @@
       case 'formula-model':
         return `[公式模型] ${p.title}\n输入:\n` +
           p.inputs.map(inp => `  ${inp.id} (${inp.label}) = ${inp.value} [${inp.min}..${inp.max}]`).join('\n') +
-          `\n公式:\n` + p.formulas.map(f => `  ${f.id} (${f.label}) = ${f.expr}`).join('\n');
+          `\n公式:\n` + p.formulas.map(f => `  ${f.id} (${f.label}) = ${f.expr}`).join('\n')+(p.chain?'\n传导设置\n'+JSON.stringify(p.chain,null,2):'');
       case 'query-tool':
         return `[关系查询工具] ${p.title}\n步骤: ${p.steps.join(' → ')}`;
       case 'mapping':
@@ -848,7 +927,7 @@
         return { engine: 'constraint-flow', result, summary: result.summary };
       }
       case 'formula-model': {
-        const result = evaluateFormulaModel(p, params);
+        const result = p.chain ? transmit(p,params,state) : evaluateFormulaModel(p, params);
         return { engine: 'formula-model', result, summary: result.summary };
       }
       case 'query-tool': {
@@ -929,6 +1008,7 @@
       for (const v of item.versions || []) {
         const pl = v.payload;
         if (!pl) continue;
+        for (const ref of chainRefs(pl)) push(ref.itemId,item.id,'传导输入');
         if (pl.type === 'table' && pl.run?.input?.itemId) push(pl.run.input.itemId, item.id, '表格计算');
         if (pl.type === 'run') {
           push(pl.modelRef?.itemId, item.id, '运行快照');
@@ -1106,7 +1186,7 @@
     evaluateConstraintFlow,
     evaluateExpression,
     checkFormulaModel,
-    evaluateFormulaModel,
+    evaluateFormulaModel, chainRefs, chainSpec, transmit,
     formatPayloadForDiff,
     checkQueryTool,
     allQueryEdges,
