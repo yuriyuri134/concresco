@@ -798,7 +798,7 @@
     const refs = items.map(i => ({ itemId: i.id, versionId: i.versions[0].id }));
     const spaces = [{
       id: 'us-economy',
-      name: '美国经济 · 结构与变化',
+      name: '美国经济 · 模型与数据截面（Z.1）',
       description: '以美联储 Z.1 2026-06-11 真实截面数据承载自由边界、双口径对照、约束流推演与跨世界映射的示例世界包。',
       refs,
       view: 'cards',
@@ -824,7 +824,7 @@
       spaces,
       relations,
       proposals: [],
-      events: [{ id: 'ev-us-pack', spaceId: 'us-economy', at: AT, text: '载入示例世界包「美国经济 · 结构与变化」（Z.1 2026-06-11）。', author: AUTHOR }],
+      events: [{ id: 'ev-us-pack', spaceId: 'us-economy', at: AT, text: '载入示例世界包「美国经济 · 模型与数据截面（Z.1）」（2026-06-11）。', author: AUTHOR }],
       sim: { mpc: 0.65, spend: 10 },
       author: AUTHOR
     };
@@ -865,6 +865,27 @@
         '两个空间的书签实验',
         '同一条记录在甲、乙两个空间里都采用了 v1。如果书签只存记录和版本，不记住进入空间，在甲采用新版后会出现什么差异？',
         spacesModel
+      ),
+      item(
+        'model-multiplier-formula',
+        'tool',
+        '支出乘数公式模型 · 可自由编辑',
+        '将原先写死在程序里的教学公式 ΔY = ΔG / (1 − c) 提升为可自由编辑、版本化、可保存运行快照的工作区公式模型。',
+        {
+          type: 'formula-model',
+          title: '简单支出乘数公式模型',
+          description: '受控表达式实时计算：修改参数或编辑公式即可产生新版本，旧运行快照自动标待复核。',
+          unit: '单位',
+          assumptions: '价格固定、存在闲置产能、无税收、无进口、无利率反应。仅作教学演示，不是现实经济预测。',
+          inputs: [
+            { id: 'dG', label: '额外支出 ΔG', value: 10, min: 0, max: 100, step: 1, unit: '单位' },
+            { id: 'c', label: '边际消费倾向 c', value: 0.65, min: 0, max: 0.95, step: 0.05, unit: '' }
+          ],
+          formulas: [
+            { id: 'k', label: '支出乘数 k', expr: '1 / (1 - c)', unit: '倍' },
+            { id: 'dY', label: '产出变化 ΔY', expr: 'dG * k', unit: '单位' }
+          ]
+        }
       ),
       item(
         'query-dependents',
@@ -919,7 +940,7 @@
       view: 'cards',
       createdAt: AT,
       structure: makeStruct('inquiry-lab', [
-        { id: 'inq-part-models', name: '可运行实验', note: '可自由编辑规则并保存运行快照的状态反例模型。', members: ['model-lamps', 'model-bookmark-spaces'], children: [] },
+        { id: 'inq-part-models', name: '可运行实验', note: '可自由编辑规则并保存运行快照的状态反例与公式模型。', members: ['model-lamps', 'model-bookmark-spaces', 'model-multiplier-formula'], children: [] },
         { id: 'inq-part-queries', name: '关系查询工具', note: '可组合、可另存、可复用的多步关系查询。', members: ['query-dependents', 'query-challenged-basis', 'query-outputs'], children: [] },
         { id: 'inq-part-notes', name: '问题与映射', note: '核心认识问题与跨世界方法迁移。', members: ['inq-ignore-diff', 'inq-ops-boundary', 'inq-model-only', 'mapping-lamps-to-spaces'], children: [] }
       ], '初始化状态实验与查询示例包结构')
@@ -932,7 +953,8 @@
       { id: 'inq-r4', from: 'mapping-lamps-to-spaces', to: 'model-lamps', type: '借用模型' },
       { id: 'inq-r5', from: 'mapping-lamps-to-spaces', to: 'model-bookmark-spaces', type: '映射目标' },
       { id: 'inq-r6', from: 'inq-ignore-diff', to: 'inq-ops-boundary', type: '组成' },
-      { id: 'inq-r7', from: 'inq-ops-boundary', to: 'model-lamps', type: '产出' }
+      { id: 'inq-r7', from: 'inq-ops-boundary', to: 'model-lamps', type: '产出' },
+      { id: 'inq-r8', from: 'model-multiplier-formula', to: 'inq-model-only', type: '示例' }
     ];
 
     return {

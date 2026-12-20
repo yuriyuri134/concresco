@@ -162,3 +162,71 @@ test('query-tool, mapping, impactAnalysis, freshness and legacy marker work cohe
   });
   assert.throws(() => D.validate(bad));
 });
+
+test('evaluateExpression handles math, logic, ternary, functions and rejects unsafe inputs', () => {
+  assert.equal(M.evaluateExpression('2 + 3 * 4 ^ 2'), 50);
+  assert.equal(M.evaluateExpression('clamp(x * 2, 0, 10)', { x: 8 }), 10);
+  assert.equal(M.evaluateExpression('if(c > 0 && d != 0, round(a / d, 2), -1)', { c: 1, a: 10, d: 3 }), 3.33);
+  assert.equal(M.evaluateExpression('x > 5 ? 100 : 200', { x: 3 }), 200);
+  assert.equal(M.evaluateExpression('abs(-7) + sqrt(9) + floor(2.9) + ceil(2.1)'), 15);
+  assert.throws(() => M.evaluateExpression('1 / 0'));
+  assert.throws(() => M.evaluateExpression('1 % 0'));
+  assert.throws(() => M.evaluateExpression('sqrt(-1)'));
+  assert.throws(() => M.evaluateExpression('eval("1+1")'));
+  assert.throws(() => M.evaluateExpression('a'.repeat(501)));
+});
+
+test('formula-model validates and cascades formulas; boundary predicate filters dynamically; diff formats all 8 types', () => {
+  const inq = D.validate(P.inquiryLabPack());
+  const multItem = inq.items.find(i => i.id === 'model-multiplier-formula');
+  assert.ok(multItem);
+  const fEval = M.evaluateFormulaModel(multItem.versions[0].payload, { values: { dG: 20, c: 0.8 } });
+  assert.equal(fEval.outputs[0].value, 5);
+  assert.equal(fEval.outputs[1].value, 100);
+
+  const customFm = {
+    type: 'formula-model', title: '复利计算',
+    inputs: [
+      { id: 'principal', label: '本金', value: 1000, min: 0, max: 100000, step: 100, unit: '元' },
+      { id: 'rate', label: '利率', value: 0.05, min: 0, max: 0.5, step: 0.01 },
+      { id: 'years', label: '年数', value: 2, min: 1, max: 30, step: 1, unit: '年' }
+    ],
+    formulas: [
+      { id: 'factor', label: '倍数', expr: '(1 + rate) ^ years' },
+      { id: 'total', label: '终值', expr: 'round(principal * factor, 2)', unit: '元' }
+    ]
+  };
+  const fmRes = M.evaluateFormulaModel(customFm);
+  assert.equal(fmRes.outputs[1].value, 1102.5);
+  assert.throws(() => M.checkFormulaModel({ ...customFm, formulas: [{ id: 'principal', label: '冲突', expr: '1' }] }));
+
+  // Boundary predicate on US Z.1 2025: capital * financial < 0 hits only corporations
+  const us = D.validate(P.usEconomyPack());
+  const sectors = us.items.find(i => i.id === 'us-econ-sectors').versions[0].payload;
+  const predEval = M.evaluateBoundary(sectors, { year: 2025, predicate: 'capital * financial < 0' });
+  assert.deepEqual(predEval.matchedIds, ['corporations']);
+  assert.deepEqual(predEval.scope, ['corporations']);
+  assert.equal(predEval.predicateError, null);
+  assert.equal(predEval.predicateEmpty, false);
+
+  const emptyEval = M.evaluateBoundary(sectors, { year: 2025, predicate: 'capital > 999999' });
+  assert.equal(emptyEval.predicateEmpty, true);
+  assert.deepEqual(emptyEval.scope, sectors.scope);
+
+  const errEval = M.evaluateBoundary(sectors, { year: 2025, predicate: 'capital @@ 1' });
+  assert.ok(errEval.predicateError);
+
+  // formatPayloadForDiff covers all non-table native types
+  for (const pl of [
+    M.lampsTemplate(),
+    sectors,
+    us.items.find(i => i.id === 'us-econ-trade-flow').versions[0].payload,
+    customFm,
+    { type: 'query-tool', title: '查', steps: ['反依赖'] },
+    us.items.find(i => i.id === 'us-econ-logistics-mapping').versions[0].payload,
+    { type: 'run', engine: 'formula-model', modelRef: { itemId: 'm', versionId: 'v' }, params: {}, summary: 'ok', result: {}, at: '2026-12-20T00:00:00Z' }
+  ]) {
+    const formatted = M.formatPayloadForDiff(pl);
+    assert.ok(typeof formatted === 'string' && formatted.length > 5);
+  }
+});

@@ -14,6 +14,7 @@
     'state-model': '状态反例模型',
     'boundary-model': '自由边界模型',
     'constraint-flow': '约束流模型',
+    'formula-model': '公式模型',
     'query-tool': '关系查询工具',
     'mapping': '跨世界映射',
     'run': '运行快照'
@@ -24,16 +25,18 @@
     objectId: '',
     objectVersionId: '',
     objectLens: 'structure', // 'structure' | 'boundary' | 'reason' | 'content'
-    boundaryOverride: {},    // { [itemId+':'+versionId]: { base, scope, year, metric, selectedEntity } }
+    boundaryOverride: {},    // { [itemId+':'+versionId]: { base, scope, year, metric, selectedEntity, predicate } }
     inquiryId: '',
     inquiryVersionId: '',
     inquirySpaceId: '',
     inquiryPinnedId: '',
     inquiryPinnedVersionId: '',
+    inquiryMode: 'page',     // 'page' | 'graph'
     modelId: '',
     modelVersionId: '',
-    modelFilter: 'all',      // 'all' | 'boundary-model' | 'constraint-flow' | 'state-model' | 'query-tool' | 'table' | 'runs'
+    modelFilter: 'all',      // 'all' | 'boundary-model' | 'constraint-flow' | 'state-model' | 'formula-model' | 'query-tool' | 'table' | 'runs'
     modelOverride: {},       // { [itemId+':'+versionId]: params }
+    tableChartCol: {},       // { [itemId+':'+versionId]: colIdx }
     queryStartId: '',
     querySteps: ['反依赖'],
     bridgeId: ''
@@ -219,10 +222,32 @@
       `<div>${d.action === 'add' ? '纳入' : '移出'} ${h(d.entityName)}<br><b>${d.values.map(v => fmtNum(v, 1)).join(' / ')}</b></div>`
     ).join('<hr>') || '<p class="ax-small">参照 A 与观察 B 相同。点选上方成员增减即可对照。</p>';
 
+    const quickPredicates = (() => {
+      const m0 = payload.metrics[0]?.id;
+      const m1 = payload.metrics[1]?.id;
+      const list = [];
+      if (m0) {
+        list.push([`${payload.metrics[0].label} < 0`, `${m0} < 0`]);
+        list.push([`${payload.metrics[0].label} > 0`, `${m0} > 0`]);
+      }
+      if (m0 && m1) list.push(['双口径反号成员', `${m0} * ${m1} < 0`]);
+      return list;
+    })();
+    const predStatusHtml = evalRes.predicate
+      ? (evalRes.predicateError
+        ? `<p class="ax-small" style="color:#a6401d">条件语法错误：${h(evalRes.predicateError)}</p>`
+        : evalRes.predicateEmpty
+          ? `<p class="ax-small" style="color:#8f5818">条件「${h(evalRes.predicate)}」在 ${evalRes.year} 年未命中任何成员，暂保留原观察边界 B。</p>`
+          : `<p class="ax-small">条件「${h(evalRes.predicate)}」在 ${evalRes.year} 年命中 <strong>${evalRes.matchedIds.length}</strong> 项：${h(evalRes.scopeLabel)}</p>`)
+      : '';
+
     return `<div class="atlas-card">
       <div class="ax-columns">
         <div class="ax-work">
-          <div class="ax-tag">${h(payload.title)} · ${evalRes.year} · ${h(payload.unit)}${payload.edition ? ' · 批次 ' + h(payload.edition) : ''}</div>
+          <div class="toolbar">
+            <div class="ax-tag">${h(payload.title)} · ${evalRes.year} · ${h(payload.unit)}${payload.edition ? ' · 批次 ' + h(payload.edition) : ''}</div>
+            <button type="button" class="ax-chip" data-act="${actPrefix}-edit" data-id="${h(itemId)}" data-ver="${h(versionId)}">编辑边界数据</button>
+          </div>
           <div class="ax-tabs">
             ${payload.metrics.map(m => `<button type="button" class="ax-chip ${m.id === evalRes.metric ? 'on' : ''}" data-act="${actPrefix}-metric" data-id="${h(m.id)}">${h(m.label)}</button>`).join('')}
             <select aria-label="选择年份" data-act-change="${actPrefix}-year">
@@ -231,6 +256,17 @@
           </div>
           ${renderEntityMapSvg(payload, selectedEntityId, evalRes.metric, yearIdx, actPrefix + '-entity')}
           <h3>自由边界对照（A vs B）</h3>
+          <div class="ax-pred">
+            <div class="ax-pred-row">
+              <input id="vx-b-pred-input" type="text" aria-label="条件谓词" placeholder="用条件动态划定 B，如 ${h(payload.metrics[0]?.id || 'm1')} < 0" value="${h(evalRes.predicate || '')}">
+              <button type="button" class="ax-chip solid" data-act="${actPrefix}-apply-pred">应用条件</button>
+              ${evalRes.predicate ? `<button type="button" class="ax-chip" data-act="${actPrefix}-clear-pred">清除条件</button>` : ''}
+            </div>
+            <div class="ax-pred-chips">
+              ${quickPredicates.map(([lbl, expr]) => `<button type="button" class="ax-chip ${evalRes.predicate === expr ? 'on' : ''}" data-act="${actPrefix}-quick-pred" data-id="${h(expr)}">${h(lbl)}（${h(expr)}）</button>`).join('')}
+            </div>
+            ${predStatusHtml}
+          </div>
           <div class="ax-note"><b>A 参照</b>　${h(evalRes.baseLabel)}<br><b>B 观察</b>　${h(evalRes.scopeLabel)}</div>
           <div class="ax-tabs">${entityChips}</div>
           <div class="ax-tabs">
@@ -338,7 +374,10 @@
     return `<div class="atlas-card">
       <div class="ax-columns">
         <div class="ax-work">
-          <div class="ax-tag">${h(payload.title)} · 守恒流约束推演 · ${h(dUnit)}${payload.edition ? ' · 批次 ' + h(payload.edition) : ''}</div>
+          <div class="toolbar">
+            <div class="ax-tag">${h(payload.title)} · 守恒流约束推演 · ${h(dUnit)}${payload.edition ? ' · 批次 ' + h(payload.edition) : ''}</div>
+            <button type="button" class="ax-chip" data-act="vx-f-edit" data-id="${h(itemId)}" data-ver="${h(versionId)}">编辑约束数据</button>
+          </div>
           ${evalRes.presets.length ? `<div class="ax-tabs">
             ${evalRes.presets.map((pr, idx) => `<button type="button" class="ax-chip ${Math.abs((evalRes.delta ?? 0) - pr.delta) < 1e-4 ? 'on' : ''}" data-act="vx-f-preset" data-id="${idx}">${h(pr.name)}（${pr.delta >= 0 ? '+' : ''}${fmtScaled(pr.delta, scale)}）</button>`).join('')}
           </div>` : ''}
@@ -381,6 +420,122 @@
       ${srcUrl ? `<p class="ax-small"><a href="${h(srcUrl)}" target="_blank" rel="noopener noreferrer">外部来源 ↗</a></p>` : ''}
       <button type="button" class="primary ax-save-btn" data-act="vx-save-run" data-id="${h(itemId)}" data-ver="${h(versionId)}" data-engine="constraint-flow">＋ 保存运行快照</button>
       <button type="button" class="small" style="width:100%" data-act="vx-go-bridges">作为可借用模型前往世界之间 →</button>`;
+  }
+
+  function renderFormulaWorkspace(itemId, versionId, payload) {
+    const k = keyOf(itemId, versionId);
+    const ov = ui.modelOverride[k] || {};
+    const evalRes = M().evaluateFormulaModel(payload, ov);
+    return `<section class="fm-card" aria-label="${h(payload.title)}">
+      <div class="toolbar">
+        <div>
+          <h3>⌘ ${h(payload.title)}</h3>
+          ${payload.description ? `<p class="subtitle">${h(payload.description)}</p>` : ''}
+        </div>
+        <div class="actions">
+          <button type="button" class="small" data-act="vx-fm-edit" data-id="${h(itemId)}" data-ver="${h(versionId)}">编辑公式规则</button>
+          <button type="button" class="small primary" data-act="vx-save-run" data-id="${h(itemId)}" data-ver="${h(versionId)}" data-engine="formula-model">＋ 保存运行快照</button>
+        </div>
+      </div>
+      <div class="fm-grid">
+        <div>
+          <div class="ax-tag">输入参数</div>
+          ${payload.inputs.map(inp => `<label class="fm-slider">
+            <span class="fm-slider-top"><span>${h(inp.label)} (<code>${h(inp.id)}</code>)</span><output data-vx-fm-in-out="${h(inp.id)}">${evalRes.values[inp.id]}${inp.unit ? ' ' + h(inp.unit) : ''}</output></span>
+            <input type="range" data-vx-fm-input="${h(inp.id)}" data-id="${h(itemId)}" data-ver="${h(versionId)}" min="${inp.min}" max="${inp.max}" step="${inp.step}" value="${evalRes.values[inp.id]}">
+          </label>`).join('')}
+        </div>
+        <div id="vx-fm-outputs">
+          ${renderFormulaOutputs(evalRes)}
+        </div>
+      </div>
+      ${payload.assumptions ? `<div class="notice" style="margin-top:10px">${h(payload.assumptions)}</div>` : ''}
+    </section>`;
+  }
+
+  function renderFormulaOutputs(evalRes) {
+    return `<div class="ax-tag">实时计算输出</div>` + evalRes.outputs.map(o => `<div class="fm-out">
+      <div class="subtitle">${h(o.label)} (<code>${h(o.id)}</code>)</div>
+      <div class="fm-out-val">${typeof o.value === 'number' ? o.value.toLocaleString('en-US', { maximumFractionDigits: 4 }) : h(o.value)}${o.unit ? ` <small>${h(o.unit)}</small>` : ''}</div>
+      <div class="fm-out-expr">${h(o.id)} = ${h(o.expr)}</div>
+    </div>`).join('');
+  }
+
+  function renderTableStripChart(itemId, versionId, payload) {
+    const numCols = payload.columns.map((c, i) => ({ c, i })).filter(x => x.c.type === 'number');
+    if (!numCols.length || !payload.rows.length) return '';
+    const k = keyOf(itemId, versionId);
+    const chosen = numCols.some(x => x.i === ui.tableChartCol[k]) ? ui.tableChartCol[k] : numCols.at(-1).i;
+    const labelCol = Math.max(0, payload.columns.findIndex(c => c.type === 'text'));
+    const maxAbs = Math.max(1, ...payload.rows.map(r => Math.abs(Number(r[chosen]) || 0)));
+    return `<div class="tb-strip-wrap">
+      <div class="toolbar">
+        <strong>条形比例对照</strong>
+        <select class="tb-strip-col" data-id="${h(itemId)}" data-ver="${h(versionId)}" aria-label="选择数值列">
+          ${numCols.map(({ c, i }) => `<option value="${i}" ${i === chosen ? 'selected' : ''}>${h(c.name)}</option>`).join('')}
+        </select>
+      </div>
+      ${payload.rows.slice(0, 40).map(r => {
+        const val = Number(r[chosen]) || 0;
+        const pct = Math.min(100, Math.abs(val) / maxAbs * 100);
+        return `<div class="tb-strip-row">
+          <span>${h(short(r[labelCol] ?? '', 26))}</span>
+          <div class="tb-strip-bar"><u class="${val < 0 ? 'neg' : ''}" style="width:${pct.toFixed(1)}%"></u></div>
+          <strong>${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+
+  function renderLegacyBanner(itemId, ver) {
+    const leg = M().parseLegacyMarker(ver?.body);
+    if (!leg) return '';
+    const label = leg.kind === 'legacy-atlas' ? '旧版对象研究参数' : '旧版状态实验「' + leg.caption + '」';
+    return `<div class="legacy-banner">
+      <span>检测到${h(label)}，可一键恢复为当前统一模型现场。</span>
+      <button type="button" class="small primary" data-act="vx-restore-legacy" data-id="${h(itemId)}" data-ver="${h(ver.id)}">恢复旧研究现场 ↗</button>
+    </div>`;
+  }
+
+  function renderInquiryGraph(ctx, focusId) {
+    const { state } = ctx;
+    const nodes = state.items.slice(0, 48);
+    if (!nodes.length) return '<div class="empty">暂无记录。</div>';
+    const pos = new Map();
+    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(nodes.length))));
+    const W = Math.max(680, cols * 210 + 40);
+    const rows = Math.ceil(nodes.length / cols);
+    const H = Math.max(300, rows * 96 + 40);
+    nodes.forEach((it, idx) => {
+      pos.set(it.id, [115 + (idx % cols) * 200, 56 + Math.floor(idx / cols) * 90]);
+    });
+    const edges = [];
+    for (const it of nodes) {
+      const rt = it.versions[0]?.replyTo?.itemId;
+      if (rt && pos.has(rt)) edges.push({ from: rt, to: it.id, kind: 'reply' });
+    }
+    for (const r of state.relations || []) {
+      if (pos.has(r.from) && pos.has(r.to)) edges.push({ from: r.from, to: r.to, kind: 'rel', label: r.type });
+    }
+    return `<div class="inq-graph-wrap">
+      <p class="subtitle" style="margin-bottom:8px">实线表示「回应 / 展开」，虚线表示「显式关系」。点击任意节点切回该记录的研究页。</p>
+      <svg class="inq-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="展开与引用关系图">
+        ${edges.map(e => {
+          const [x1, y1] = pos.get(e.from), [x2, y2] = pos.get(e.to);
+          return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${e.kind === 'reply' ? '#2c7a62' : '#7b8fa0'}" stroke-width="1.6" ${e.kind === 'rel' ? 'stroke-dasharray="5 4"' : ''}/>`;
+        }).join('')}
+        ${nodes.map(it => {
+          const [x, y] = pos.get(it.id);
+          const v = it.versions.at(-1);
+          const active = it.id === focusId;
+          return `<g class="inq-graph-node" role="button" tabindex="0" data-act="vx-open-inquiry" data-id="${h(it.id)}" data-ver="${h(v.id)}" transform="translate(${x} ${y})">
+            <rect x="-86" y="-26" width="172" height="52" rx="9" fill="${active ? '#e2f0e7' : '#ffffff'}" stroke="${active ? '#1d664f' : '#cbd7cf'}" stroke-width="${active ? '2.2' : '1.2'}"/>
+            <text x="0" y="-6" font-size="10" fill="#597268" text-anchor="middle">${h(ctx.klabel(it.kind))}</text>
+            <text x="0" y="12" font-size="12" font-weight="600" fill="#1e352e" text-anchor="middle">${h(short(v.title, 12))}</text>
+          </g>`;
+        }).join('')}
+      </svg>
+    </div>`;
   }
 
   function renderStateModelResult(model, evalRes) {
@@ -557,8 +712,9 @@
           <button type="button" class="small" data-act="vx-open-inquiry" data-id="${h(defaultItem.id)}" data-ver="${h(ver.id)}">在研究台打开 →</button>
         </div>
         <div class="bodytext">${h(ver.body || '暂无正文说明。')}</div>
+        ${renderLegacyBanner(defaultItem.id, ver)}
+        ${payload?.type === 'table' ? renderTableStripChart(defaultItem.id, ver.id, payload) : ''}
         ${payload?.type === 'run' ? renderRunSnapshotCard(ctx, defaultItem, ver) : ''}
-        ${legacy ? `<div class="notice">检测到旧版研究记录标记（${h(legacy.kind)}），可在「模型与推演」或「事物与构造」中用新结构化模型重新打开。</div>` : ''}
         <div class="detail-section">
           <h3>全部版本（${defaultItem.versions.length}）</h3>
           ${defaultItem.versions.slice().reverse().map(a => `<button type="button" class="small ${a.id === ver.id ? 'primary' : ''}" data-act="vx-pick-object" data-id="${h(defaultItem.id)}" data-ver="${h(a.id)}">${verNum(defaultItem.id, a.id)} · ${h(short(a.title, 20))}</button>`).join(' ')}
@@ -665,8 +821,8 @@
 
     // Embedded or linked runnable model
     const linkedModelRel = state.relations.find(r => r.from === targetItem.id && ['依赖', '运行依赖', '借用模型'].includes(r.type) &&
-      ['state-model', 'constraint-flow', 'boundary-model'].includes(findItem(r.to)?.versions.at(-1)?.payload?.type));
-    const embeddedModel = ['state-model', 'constraint-flow', 'boundary-model'].includes(targetVer.payload?.type)
+      ['state-model', 'constraint-flow', 'boundary-model', 'formula-model'].includes(findItem(r.to)?.versions.at(-1)?.payload?.type));
+    const embeddedModel = ['state-model', 'constraint-flow', 'boundary-model', 'formula-model'].includes(targetVer.payload?.type)
       ? { itemId: targetItem.id, versionId: targetVer.id, payload: targetVer.payload, own: true }
       : (linkedModelRel ? (() => {
         const mi = findItem(linkedModelRel.to);
@@ -700,6 +856,7 @@
           </div>
           ${embeddedModel.payload.type === 'state-model' ? renderStateModelWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
             : embeddedModel.payload.type === 'constraint-flow' ? renderConstraintFlowWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
+            : embeddedModel.payload.type === 'formula-model' ? renderFormulaWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
             : renderBoundaryWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)}
         </div>`
       : '';
@@ -723,12 +880,15 @@
         </select>
       </div>
       <div class="inq-versions">
+        <button type="button" class="small ${ui.inquiryMode === 'page' ? 'primary' : ''}" data-act="vx-inq-mode" data-id="page">研究页</button>
+        <button type="button" class="small ${ui.inquiryMode === 'graph' ? 'primary' : ''}" data-act="vx-inq-mode" data-id="graph">展开与引用图</button>
+        <span style="flex:1"></span>
         ${targetItem.versions.map((v, idx) => {
           const adoptedCount = adoptedSpaces.filter(s => adoptedVersionIn(s.id, targetItem.id) === v.id).length;
           return `<button type="button" class="small ${v.id === targetVer.id ? 'primary' : ''}" data-act="vx-inq-ver" data-id="${h(v.id)}">v${idx + 1}${adoptedCount ? ' · 采用' : ''}</button>`;
         }).join('')}
       </div>
-      <div class="inq-layout ${pinnedVer ? 'has-pin' : ''}">
+      ${ui.inquiryMode === 'graph' ? renderInquiryGraph(ctx, targetItem.id) : `<div class="inq-layout ${pinnedVer ? 'has-pin' : ''}">
         <article class="inq-paper">
           <div class="toolbar">
             <span class="meta">${h(ctx.klabel(targetItem.kind))} · ${verNum(targetItem.id, targetVer.id)} · ${h(targetVer.author)}</span>
@@ -740,6 +900,7 @@
           </div>
           <h2>${h(targetVer.title)}</h2>
           ${replyTarget ? `<div class="notice">${h(replyTarget.stance)} → <button type="button" class="textlink" data-act="vx-open-inquiry" data-id="${h(replyTarget.itemId)}" data-ver="${h(replyTarget.versionId)}">${h(findItem(replyTarget.itemId)?.versions.find(v => v.id === replyTarget.versionId)?.title || replyTarget.itemId)} (${verNum(replyTarget.itemId, replyTarget.versionId)})</button>${replyTarget.quote ? `<blockquote>${h(replyTarget.quote)}</blockquote>` : ''}</div>` : ''}
+          ${renderLegacyBanner(targetItem.id, targetVer)}
           <div id="vx-inq-body" class="research-text" tabindex="0">${h(targetVer.body || '该版本暂无文字正文。')}</div>
           ${embeddedHtml}
           <div class="research-refs">
@@ -757,6 +918,22 @@
           </section>
 
           ${runItems.length ? `<section class="inq-sub"><h3>相关运行快照（${runItems.length}）</h3>${runItems.map(r => renderRunSnapshotCard(ctx, r, r.versions.at(-1), sid)).join('')}</section>` : ''}
+
+          <section class="inq-sub">
+            <h3>提案差异（${proposals.length}）</h3>
+            ${proposals.map(p => {
+              const baseV = targetItem.versions.find(x => x.id === p.base);
+              const nextV = targetItem.versions.find(x => x.id === p.next);
+              const diff = baseV && nextV && ctx.diffLines && ctx.journeyDiff
+                ? ctx.diffLines(ctx.journeyDiff(baseV), ctx.journeyDiff(nextV))
+                : null;
+              return `<details class="inq-proposal">
+                <summary>${h(ctx.stateLabels[p.status] || p.status)} · ${h(p.author)} · ${verNum(targetItem.id, p.base)} → ${verNum(targetItem.id, p.next)} · ${h(short(p.reason || '未填写理由', 42))}</summary>
+                <div class="actions" style="margin-top:8px"><button type="button" class="small" data-act="compare" data-id="${h(p.id)}">打开比较 / 决定</button></div>
+                ${diff ? `<div class="diff-grid"><div class="diff-col"><h3>基线 ${verNum(targetItem.id, p.base)}</h3>${diff.a.map(([line, c]) => `<div class="diff-line ${c}">${h(line) || '&nbsp;'}</div>`).join('')}</div><div class="diff-col"><h3>候选 ${verNum(targetItem.id, p.next)}</h3>${diff.b.map(([line, c]) => `<div class="diff-line ${c}">${h(line) || '&nbsp;'}</div>`).join('')}</div></div>` : ''}
+              </details>`;
+            }).join('') || '<p class="subtitle">此记录还没有提案。</p>'}
+          </section>
 
           <section class="inq-sub">
             <h3>此版双向引文（${references.length}）与直接回应（${directReplies.length}）</h3>
@@ -785,7 +962,7 @@
             <button type="button" class="small" data-act="vx-open-inquiry" data-id="${h(pinnedItem.id)}" data-ver="${h(pinnedVer.id)}">切换为主阅读</button>
           </div>
         </aside>` : ''}
-      </div>`;
+      </div>`}`;
   }
 
   // ---------- 4. 模型与推演 (Models) ----------
@@ -793,7 +970,7 @@
   function renderModels(ctx) {
     const { state } = ctx;
     const { findItem, findVer, verNum } = pickCtx(ctx);
-    const runnableTypes = ['boundary-model', 'constraint-flow', 'state-model', 'query-tool'];
+    const runnableTypes = ['boundary-model', 'constraint-flow', 'state-model', 'formula-model', 'query-tool'];
     const modelItems = state.items.filter(i => runnableTypes.includes(i.versions.at(-1)?.payload?.type));
     const tableItems = state.items.filter(i => i.versions.at(-1)?.payload?.type === 'table');
     const runItems = state.items.filter(i => i.versions.at(-1)?.payload?.type === 'run');
@@ -804,6 +981,7 @@
       ['boundary-model', '自由边界'],
       ['constraint-flow', '约束流'],
       ['state-model', '状态模型'],
+      ['formula-model', '公式模型'],
       ['query-tool', '查询工具'],
       ['table', `数据表 (${tableItems.length})`],
       ['runs', `运行快照 (${runItems.length}${staleCount ? ' · 待复核 ' + staleCount : ''})`]
@@ -815,12 +993,15 @@
         <div class="toolbar"><h3>原生数据表与有界计算</h3><button type="button" class="small primary" data-act="new-table">＋ 创建数据表</button></div>
         ${tableItems.map(i => {
           const v = i.versions.at(-1);
-          return `<div class="linkrow">
-            <button type="button" class="flat small" data-act="select" data-id="${h(i.id)}" data-ver="${h(v.id)}">▦ ${h(v.title)}</button>
-            <div class="actions">
-              <button type="button" class="small" data-act="table-full" data-id="${h(i.id)}" data-ver="${h(v.id)}">展开</button>
-              <button type="button" class="small primary" data-act="table-run" data-id="${h(i.id)}" data-ver="${h(v.id)}">基于此版本计算</button>
+          return `<div class="detail-section">
+            <div class="linkrow">
+              <button type="button" class="flat small" data-act="select" data-id="${h(i.id)}" data-ver="${h(v.id)}">▦ ${h(v.title)}</button>
+              <div class="actions">
+                <button type="button" class="small" data-act="table-full" data-id="${h(i.id)}" data-ver="${h(v.id)}">展开</button>
+                <button type="button" class="small primary" data-act="table-run" data-id="${h(i.id)}" data-ver="${h(v.id)}">基于此版本计算</button>
+              </div>
             </div>
+            ${renderTableStripChart(i.id, v.id, v.payload)}
           </div>`;
         }).join('') || '<p class="subtitle">暂无数据表。</p>'}
       </div>`;
@@ -839,6 +1020,7 @@
         if (p.type === 'boundary-model') runner = renderBoundaryWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'constraint-flow') runner = renderConstraintFlowWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'state-model') runner = renderStateModelWorkspace(activeItem.id, activeVer.id, p);
+        else if (p.type === 'formula-model') runner = renderFormulaWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'query-tool') {
           if (!ui.queryStartId || !state.items.some(i => i.id === ui.queryStartId)) ui.queryStartId = state.items[0]?.id || '';
           runner = renderQueryRunner(ctx, ui.queryStartId, p.steps, { toolItemId: activeItem.id, toolVersionId: activeVer.id });
@@ -876,7 +1058,8 @@
           <p class="desc">所有计算模型都是版本化的工作区对象。无需改源码即可新建边界模型、约束流模型、状态反例模型与关系查询工具；上游变更自动把旧运行标为待复核。</p>
         </div>
         <div class="actions">
-          <button type="button" class="primary" data-act="vx-new-flow">＋ 新建约束流模型</button>
+          <button type="button" class="primary" data-act="vx-new-formula">＋ 新建公式模型</button>
+          <button type="button" data-act="vx-new-flow">＋ 新建约束流模型</button>
           <button type="button" data-act="vx-new-state">＋ 新建状态模型</button>
           <button type="button" data-act="vx-new-boundary">＋ 新建边界模型</button>
           <button type="button" data-act="new-table">＋ 新建数据表</button>
@@ -929,6 +1112,8 @@
                 <h3>${h(mv.title)} <span class="tag">${verNum(activeMap.id, mv.id)}</span></h3>
                 <div class="actions">
                   ${mp.modelRef ? `<button type="button" class="small primary" data-act="vx-open-model" data-id="${h(mp.modelRef.itemId)}" data-ver="${h(mp.modelRef.versionId)}">运行所借模型 ↗</button>` : ''}
+                  ${mp.modelRef ? `<button type="button" class="small" data-act="vx-map-instantiate" data-id="${h(activeMap.id)}" data-ver="${h(mv.id)}">按此映射借用生成新模型</button>` : ''}
+                  <button type="button" class="small" data-act="vx-map-edit" data-id="${h(activeMap.id)}" data-ver="${h(mv.id)}">编辑映射（新版本）</button>
                   <button type="button" class="small" data-act="respond" data-id="${h(activeMap.id)}" data-ver="${h(mv.id)}">质疑此映射</button>
                   <button type="button" class="small" data-act="vx-open-inquiry" data-id="${h(activeMap.id)}" data-ver="${h(mv.id)}">在研究台展开</button>
                 </div>
@@ -1221,21 +1406,132 @@
     draw();
   }
 
-  function openNewMappingDialog(ctx) {
+  function openFormulaEditor(ctx, itemId = null, versionId = null) {
+    const existingItem = itemId ? ctx.state.items.find(i => i.id === itemId) : null;
+    const existingVer = existingItem ? (existingItem.versions.find(v => v.id === versionId) || existingItem.versions.at(-1)) : null;
+    const cur = existingVer?.payload?.type === 'formula-model' ? existingVer.payload : null;
+    const inputText = cur
+      ? cur.inputs.map(i => [i.id, i.label, i.value, i.min, i.max, i.step, i.unit || ''].join('|')).join('\n')
+      : 'dG|额外支出|10|0|100|1|单位\nc|边际消费倾向|0.65|0|0.95|0.05|';
+    const formulaText = cur
+      ? cur.formulas.map(f => [f.id, f.label, f.expr, f.unit || ''].join('|')).join('\n')
+      : 'k|支出乘数|1 / (1 - c)|倍\ndY|产出变化|dG * k|单位';
+    ctx.modal(existingVer ? '编辑公式模型（创建新版本）' : '新建公式模型', `
+      <p class="desc">使用受控安全表达式（支持 + - * / % ^ 比较 逻辑 三目 及 min/max/abs/round/floor/ceil/sqrt/clamp/if）。</p>
+      ${ctx.field('模型名称', 'title', cur?.title || '自定义公式模型', 'input', 'required maxlength="160"')}
+      ${ctx.field('说明', 'description', cur?.description || '', 'input', 'maxlength="2000"')}
+      ${ctx.field('输入参数（每行：id|名称|默认值|最小值|最大值|步长|单位）', 'inputs', inputText, 'textarea', 'required style="min-height:95px"')}
+      ${ctx.field('计算公式（每行：id|名称|表达式|单位，可引用前序公式）', 'formulas', formulaText, 'textarea', 'required style="min-height:95px"')}
+      ${ctx.field('假设与局限', 'assumptions', cur?.assumptions || '', 'textarea', 'maxlength="4000"')}
+      ${!existingItem ? ctx.selectField('所属空间', 'spaceId', [['', '独立模型'], ...ctx.state.spaces.map(s => [s.id, s.name])], ctx.space(ctx.current)?.id || '') : ''}
+    `, ctx.submitFoot(existingVer ? '保存为新版本' : '创建公式模型'), async f => {
+      const title = trim(f.get('title'));
+      const description = trim(f.get('description'));
+      const assumptions = trim(f.get('assumptions'));
+      const inputs = trim(f.get('inputs')).split(/\r?\n/).filter(l => l.trim()).map((line, i) => {
+        const [id, label, val, min, max, step, unit] = line.split('|').map(s => (s || '').trim());
+        if (!id || !label) throw Error(`输入第 ${i + 1} 行格式无效。`);
+        return { id, label, value: Number(val), min: Number(min), max: Number(max), step: Number(step) || 1, ...(unit ? { unit } : {}) };
+      });
+      const formulas = trim(f.get('formulas')).split(/\r?\n/).filter(l => l.trim()).map((line, i) => {
+        const [id, label, expr, unit] = line.split('|').map(s => (s || '').trim());
+        if (!id || !label || !expr) throw Error(`公式第 ${i + 1} 行格式无效。`);
+        return { id, label, expr, ...(unit ? { unit } : {}) };
+      });
+      const payload = { type: 'formula-model', title, ...(description ? { description } : {}), ...(assumptions ? { assumptions } : {}), inputs, formulas };
+      M().checkFormulaModel(payload);
+      if (existingItem) {
+        const res = await persistRevision(ctx, existingItem.id, existingVer.id, title, existingVer.body, payload, '编辑公式模型规则', '已创建公式模型新版本，旧运行已待复核。');
+        ui.modelId = res.itemId; ui.modelVersionId = res.versionId;
+      } else {
+        const spaceId = trim(f.get('spaceId')) || undefined;
+        const res = await persistNewRecord(ctx, { kind: 'tool', title, body: description || '受控表达式公式模型。', payload, ...(spaceId ? { spaceId } : {}) }, '已创建公式模型。');
+        ui.modelId = res.id; ui.modelVersionId = res.versionId;
+      }
+      ui.modelFilter = 'formula-model';
+      ctx.closeModal();
+      ctx.navigate('all', 'models');
+    });
+  }
+
+  function openEditBoundaryDialog(ctx, itemId, versionId) {
+    const it = ctx.state.items.find(i => i.id === itemId);
+    const ver = it?.versions.find(v => v.id === versionId) || it?.versions.at(-1);
+    const cur = ver?.payload;
+    if (!cur || cur.type !== 'boundary-model') return;
+    ctx.modal('编辑边界模型（创建新版本）', `
+      <p class="desc">修改标题、默认条件谓词、说明或直接编辑结构化模型 JSON；保存后生成新版本，旧运行自动标待复核。</p>
+      ${ctx.field('模型名称', 'title', cur.title, 'input', 'required maxlength="160"')}
+      ${ctx.field('默认条件谓词（可选）', 'predicate', cur.predicate || '', 'input', 'maxlength="200"')}
+      ${ctx.field('说明', 'note', cur.note || '', 'textarea', 'maxlength="5000"')}
+      ${ctx.field('完整结构（JSON，可编辑实体/口径/年份）', 'json', JSON.stringify(cur, null, 2), 'textarea', 'style="min-height:180px;font-family:Consolas,monospace;font-size:12px"')}
+    `, ctx.submitFoot('保存为新版本'), async f => {
+      const next = JSON.parse(String(f.get('json')));
+      next.title = trim(f.get('title')) || next.title;
+      const pred = trim(f.get('predicate'));
+      if (pred) next.predicate = pred; else delete next.predicate;
+      next.note = trim(f.get('note'));
+      M().checkBoundaryModel(next);
+      const res = await persistRevision(ctx, itemId, ver.id, next.title, ver.body, next, '编辑边界模型', '已创建边界模型新版本，旧运行已待复核。');
+      ui.objectId = res.itemId; ui.objectVersionId = res.versionId;
+      ui.modelId = res.itemId; ui.modelVersionId = res.versionId;
+      ctx.closeModal();
+      ctx.render();
+    });
+  }
+
+  function openEditFlowDialog(ctx, itemId, versionId) {
+    const it = ctx.state.items.find(i => i.id === itemId);
+    const ver = it?.versions.find(v => v.id === versionId) || it?.versions.at(-1);
+    const cur = ver?.payload;
+    if (!cur || cur.type !== 'constraint-flow') return;
+    const periodsText = cur.periods.map((pr, i) => [pr.label, pr.outflow, pr.inflow, pr.total, pr.knownExtra || 0, cur.assumptions[i]].join('|')).join('\n');
+    ctx.modal('编辑约束流数据（创建新版本）', `
+      <p class="desc">每行一个时期：标签|流出D|流入R|总量T|已知约束Z|假设x。保存后生成新版本，旧运行自动标待复核。</p>
+      ${ctx.field('模型名称', 'title', cur.title, 'input', 'required maxlength="160"')}
+      ${ctx.field('单位', 'unit', cur.unit, 'input', 'required maxlength="40"')}
+      ${ctx.field('时期数据', 'periods', periodsText, 'textarea', 'required style="min-height:110px"')}
+      ${ctx.field('说明', 'note', cur.note || '', 'textarea', 'maxlength="5000"')}
+    `, ctx.submitFoot('保存为新版本'), async f => {
+      const lines = trim(f.get('periods')).split(/\r?\n/).filter(l => l.trim());
+      const periods = [];
+      const assumptions = [];
+      lines.forEach((line, i) => {
+        const [label, d, r, t, z, x] = line.split('|').map(s => (s || '').trim());
+        if (!label) throw Error(`第 ${i + 1} 行缺少时期标签。`);
+        periods.push({ label, outflow: Number(d), inflow: Number(r), total: Number(t), ...(Number(z) > 0 ? { knownExtra: Number(z) } : {}) });
+        assumptions.push(Number.isFinite(Number(x)) ? Number(x) : Math.max(0, Number(d) + Number(r) - Number(t)));
+      });
+      const next = { ...structuredClone(cur), title: trim(f.get('title')), unit: trim(f.get('unit')), note: trim(f.get('note')), periods, assumptions };
+      M().checkConstraintFlow(next);
+      const res = await persistRevision(ctx, itemId, ver.id, next.title, ver.body, next, '编辑约束流数据', '已创建约束流新版本，旧运行已待复核。');
+      ui.modelId = res.itemId; ui.modelVersionId = res.versionId;
+      ctx.closeModal();
+      ctx.render();
+    });
+  }
+
+  function openNewMappingDialog(ctx, itemId = null, versionId = null) {
     const { state } = ctx;
-    const modelOpts = [['', '不绑定'], ...state.items.filter(i => ['state-model', 'boundary-model', 'constraint-flow', 'query-tool'].includes(i.versions.at(-1)?.payload?.type)).map(i => [i.id, i.versions.at(-1).title])];
-    ctx.modal('新建跨世界映射', `
+    const existingItem = itemId ? state.items.find(i => i.id === itemId) : null;
+    const existingVer = existingItem ? (existingItem.versions.find(v => v.id === versionId) || existingItem.versions.at(-1)) : null;
+    const cur = existingVer?.payload?.type === 'mapping' ? existingVer.payload : null;
+    const modelOpts = [['', '不绑定'], ...state.items.filter(i => ['state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool'].includes(i.versions.at(-1)?.payload?.type)).map(i => [i.id, i.versions.at(-1).title])];
+    const rowsText = cur
+      ? cur.correspondences.map(c => [c.from, c.to, c.status, c.note || ''].join('|')).join('\n')
+      : '源概念 A|目标概念 B|aligned|结构同构\n守恒前提|目标约束|challenged|待检验差异';
+    ctx.modal(existingVer ? '编辑跨世界映射（创建新版本）' : '新建跨世界映射', `
       <p class="desc">将源世界的对象或方法显式对应到目标世界，并记录前提与失效边界。每行格式：源概念|目标概念|状态(aligned/approximate/challenged)|备注</p>
-      ${ctx.field('标题', 'title', '跨世界映射 · 源 → 目标', 'input', 'required maxlength="160"')}
+      ${ctx.field('标题', 'title', existingVer?.title || '跨世界映射 · 源 → 目标', 'input', 'required maxlength="160"')}
       <div class="two-col">
-        ${ctx.field('源世界', 'sourceWorld', '', 'input', 'required maxlength="120"')}
-        ${ctx.field('目标世界', 'targetWorld', '', 'input', 'required maxlength="120"')}
+        ${ctx.field('源世界', 'sourceWorld', cur?.sourceWorld || '', 'input', 'required maxlength="120"')}
+        ${ctx.field('目标世界', 'targetWorld', cur?.targetWorld || '', 'input', 'required maxlength="120"')}
       </div>
-      ${ctx.selectField('借用的模型（可选）', 'modelId', modelOpts, '')}
-      ${ctx.field('对应关系表', 'rows', '源概念 A|目标概念 B|aligned|结构同构\n守恒前提|目标约束|challenged|待检验差异', 'textarea', 'required style="min-height:110px"')}
-      ${ctx.field('成立前提', 'assumptions', '', 'textarea', 'maxlength="4000"')}
-      ${ctx.field('失效边界与差异', 'limits', '', 'textarea', 'maxlength="4000"')}
-    `, ctx.submitFoot('保存跨世界映射'), async f => {
+      ${ctx.selectField('借用的模型（可选）', 'modelId', modelOpts, cur?.modelRef?.itemId || '')}
+      ${ctx.field('对应关系表', 'rows', rowsText, 'textarea', 'required style="min-height:110px"')}
+      ${ctx.field('成立前提', 'assumptions', cur?.assumptions || '', 'textarea', 'maxlength="4000"')}
+      ${ctx.field('失效边界与差异', 'limits', cur?.limits || '', 'textarea', 'maxlength="4000"')}
+    `, ctx.submitFoot(existingVer ? '保存为新版本' : '保存跨世界映射'), async f => {
       const title = trim(f.get('title'));
       const sourceWorld = trim(f.get('sourceWorld'));
       const targetWorld = trim(f.get('targetWorld'));
@@ -1250,16 +1546,108 @@
       const payload = {
         type: 'mapping', sourceWorld, targetWorld,
         ...(modelId ? { modelRef: { itemId: modelId, versionId: state.items.find(i => i.id === modelId).versions.at(-1).id } } : {}),
+        ...(cur?.targetRef ? { targetRef: cur.targetRef } : {}),
         correspondences,
         assumptions: trim(f.get('assumptions')),
         limits: trim(f.get('limits'))
       };
       M().checkMapping(payload);
-      const res = await persistNewRecord(ctx, { kind: 'design', title, body: `${sourceWorld} → ${targetWorld}`, payload }, '跨世界映射已保存。');
-      ui.bridgeId = res.id;
+      if (existingItem) {
+        const res = await persistRevision(ctx, existingItem.id, existingVer.id, title, existingVer.body, payload, '修订跨世界映射', '已保存跨世界映射新版本。');
+        ui.bridgeId = res.itemId;
+      } else {
+        const res = await persistNewRecord(ctx, { kind: 'design', title, body: `${sourceWorld} → ${targetWorld}`, payload }, '跨世界映射已保存。');
+        ui.bridgeId = res.id;
+      }
       ctx.closeModal();
       ctx.navigate('all', 'bridges');
     });
+  }
+
+  async function instantiateFromMapping(ctx, mapItemId, mapVersionId) {
+    const mapItem = ctx.state.items.find(i => i.id === mapItemId);
+    const mv = mapItem?.versions.find(v => v.id === mapVersionId) || mapItem?.versions.at(-1);
+    const mp = mv?.payload;
+    if (!mp || mp.type !== 'mapping' || !mp.modelRef) return;
+    const srcItem = ctx.state.items.find(i => i.id === mp.modelRef.itemId);
+    const srcVer = srcItem?.versions.find(v => v.id === mp.modelRef.versionId) || srcItem?.versions.at(-1);
+    if (!srcVer?.payload) { ctx.toast('源模型不存在或无原生表示。'); return; }
+    const cloned = structuredClone(srcVer.payload);
+    if (cloned.title) cloned.title = `${mp.targetWorld} · ${cloned.title}`;
+    if (cloned.caption) cloned.caption = `${mp.targetWorld} · ${cloned.caption}`;
+    const title = `借用自「${mp.sourceWorld}」→ ${mp.targetWorld}`;
+    const res = await persistNewRecord(ctx, {
+      kind: 'tool', title,
+      body: `依据跨世界映射「${mv.title}」从源模型「${srcVer.title}」借用生成。前提：${mp.assumptions || '见映射'}。局限：${mp.limits || '见映射'}。`,
+      payload: cloned
+    }, '已按映射借用生成新模型。');
+    if (ctx.workspace.enabled) {
+      try {
+        ctx.state.relations.push({ id: globalThis.crypto.randomUUID(), from: res.id, to: srcItem.id, type: '借用模型' });
+        await ctx.save('已记录借用关系。');
+      } catch {}
+    } else {
+      ctx.state.relations.push({ id: globalThis.crypto.randomUUID(), from: res.id, to: srcItem.id, type: '借用模型' });
+      ctx.persistRender();
+    }
+    ui.modelId = res.id; ui.modelVersionId = res.versionId;
+    ui.modelFilter = cloned.type;
+    ctx.navigate('all', 'models');
+  }
+
+  async function restoreLegacyAction(ctx, itemId, versionId) {
+    const it = ctx.state.items.find(i => i.id === itemId);
+    const ver = it?.versions.find(v => v.id === versionId) || it?.versions.at(-1);
+    const leg = M().parseLegacyMarker(ver?.body);
+    if (!leg) return;
+    if (leg.kind === 'legacy-atlas') {
+      if (!ctx.state.items.some(i => i.id === 'us-econ-sectors')) {
+        await loadPack(ctx, 'us-economy');
+      }
+      const p = leg.params || {};
+      if (p.lens === 'flow' || p.object === 'trade-credit') {
+        const mv = ctx.state.items.find(i => i.id === 'us-econ-trade-flow')?.versions.at(-1);
+        if (mv) {
+          const k = keyOf('us-econ-trade-flow', mv.id);
+          ui.modelOverride[k] = {
+            assumptions: [Number(p.x24) || 4000, Number(p.x25) || 4100],
+            useKnown: p.known !== '0',
+            selectedEdge: Number.isFinite(Number(p.edge)) ? Number(p.edge) : 0
+          };
+          ui.modelId = 'us-econ-trade-flow';
+          ui.modelVersionId = mv.id;
+          ui.modelFilter = 'constraint-flow';
+          ctx.toast('已从旧记录恢复商业信用推演现场。');
+          ctx.navigate('all', 'models');
+          return;
+        }
+      }
+      const sv = ctx.state.items.find(i => i.id === 'us-econ-sectors')?.versions.at(-1);
+      if (sv) {
+        const k = keyOf('us-econ-sectors', sv.id);
+        ui.boundaryOverride[k] = {
+          ...(p.base ? { base: p.base.split(',').filter(Boolean) } : {}),
+          ...(p.scope ? { scope: p.scope.split(',').filter(Boolean) } : {}),
+          ...(p.year ? { year: Number(p.year) } : {}),
+          ...(p.metric ? { metric: p.metric } : {}),
+          ...(p.focus ? { selectedEntity: p.focus } : {})
+        };
+        ui.objectId = 'us-econ-sectors';
+        ui.objectVersionId = sv.id;
+        ui.objectLens = 'boundary';
+        ctx.toast('已从旧记录恢复自由边界现场。');
+        ctx.navigate('all', 'objects');
+        return;
+      }
+    }
+    if (leg.kind === 'legacy-state-model') {
+      const res = await persistNewRecord(ctx, {
+        kind: 'tool', title: leg.caption || '恢复的状态模型', body: '从旧版研究台记录转换而来的结构化状态模型。',
+        payload: { type: 'state-model', caption: leg.caption || '状态模型', ...leg.model }
+      }, '已转换为结构化状态模型。');
+      ui.modelId = res.id; ui.modelVersionId = res.versionId; ui.modelFilter = 'state-model';
+      ctx.navigate('all', 'models');
+    }
   }
 
   async function saveRunAction(ctx, itemId, versionId, engine) {
@@ -1267,9 +1655,15 @@
     const params = engine === 'boundary-model'
       ? (() => {
         const ov = ui.boundaryOverride[k] || {};
-        return { ...(ov.base ? { base: ov.base } : {}), ...(ov.scope ? { scope: ov.scope } : {}), ...(ov.year ? { year: ov.year } : {}), ...(ov.metric ? { metric: ov.metric } : {}) };
+        return {
+          ...(ov.base ? { base: ov.base } : {}),
+          ...(ov.scope ? { scope: ov.scope } : {}),
+          ...(ov.year ? { year: ov.year } : {}),
+          ...(ov.metric ? { metric: ov.metric } : {}),
+          ...(ov.predicate ? { predicate: ov.predicate } : {})
+        };
       })()
-      : engine === 'constraint-flow' || engine === 'state-model'
+      : engine === 'constraint-flow' || engine === 'state-model' || engine === 'formula-model'
         ? { ...(ui.modelOverride[k] || {}) }
         : { steps: ui.querySteps.slice() };
     const startItemId = engine === 'query-tool' ? ui.queryStartId : undefined;
@@ -1396,7 +1790,9 @@
         ctx.navigate('all', 'inquiry');
         return true;
       case 'vx-inq-ver': ui.inquiryVersionId = id; ctx.renderMain(); return true;
+      case 'vx-inq-mode': ui.inquiryMode = id; ctx.renderMain(); return true;
       case 'vx-inq-unpin': ui.inquiryPinnedId = ''; ui.inquiryPinnedVersionId = ''; ctx.renderMain(); return true;
+      case 'vx-restore-legacy': void restoreLegacyAction(ctx, id, ver).catch(e => ctx.toast(e.message)); return true;
       case 'vx-open-model':
         ui.modelId = id;
         ui.modelVersionId = ver || state.items.find(i => i.id === id)?.versions.at(-1)?.id || '';
@@ -1411,10 +1807,16 @@
       case 'vx-model-filter': ui.modelFilter = id; ctx.renderMain(); return true;
       case 'vx-open-bridge': ui.bridgeId = id; ctx.navigate('all', 'bridges'); return true;
       case 'vx-new-boundary': openNewBoundaryDialog(ctx); return true;
+      case 'vx-b-edit': openEditBoundaryDialog(ctx, id, ver); return true;
       case 'vx-new-flow': openNewFlowDialog(ctx); return true;
+      case 'vx-f-edit': openEditFlowDialog(ctx, id, ver); return true;
+      case 'vx-new-formula': openFormulaEditor(ctx); return true;
+      case 'vx-fm-edit': openFormulaEditor(ctx, id, ver); return true;
       case 'vx-new-state': openStateModelEditor(ctx); return true;
       case 'vx-sm-edit': openStateModelEditor(ctx, id, ver); return true;
       case 'vx-new-mapping': openNewMappingDialog(ctx); return true;
+      case 'vx-map-edit': openNewMappingDialog(ctx, id, ver); return true;
+      case 'vx-map-instantiate': void instantiateFromMapping(ctx, id, ver).catch(e => ctx.toast(e.message)); return true;
       case 'vx-save-run': void saveRunAction(ctx, id, ver, el.dataset.engine).catch(e => ctx.toast(e.message)); return true;
       case 'vx-run-compare': openRunCompareModal(ctx, id, ver); return true;
       case 'vx-run-reopen':
@@ -1507,7 +1909,10 @@
       case 'vx-b-pin-base':
       case 'vx-b-reset-scope':
       case 'vx-b-swap':
-      case 'vx-b-apply-flip': {
+      case 'vx-b-apply-flip':
+      case 'vx-b-apply-pred':
+      case 'vx-b-clear-pred':
+      case 'vx-b-quick-pred': {
         const bound = getBoundModel();
         if (!bound?.v?.payload || bound.v.payload.type !== 'boundary-model') return true;
         const p = bound.v.payload;
@@ -1517,18 +1922,26 @@
         if (act === 'vx-b-entity') ov.selectedEntity = id;
         if (act === 'vx-b-year') ov.year = Number(id);
         if (act === 'vx-b-metric') ov.metric = id;
-        if (act === 'vx-b-pin-base') ov.base = curEval.scope.slice();
-        if (act === 'vx-b-reset-scope') ov.scope = curEval.base.slice();
-        if (act === 'vx-b-swap') { ov.base = curEval.scope.slice(); ov.scope = curEval.base.slice(); }
+        if (act === 'vx-b-pin-base') { ov.base = curEval.scope.slice(); delete ov.predicate; }
+        if (act === 'vx-b-reset-scope') { ov.scope = curEval.base.slice(); delete ov.predicate; }
+        if (act === 'vx-b-swap') { ov.base = curEval.scope.slice(); ov.scope = curEval.base.slice(); delete ov.predicate; }
         if (act === 'vx-b-toggle-scope') {
+          delete ov.predicate;
           const has = curEval.scope.includes(id);
           if (has && curEval.scope.length === 1) return true;
           ov.scope = has ? curEval.scope.filter(x => x !== id) : p.entities.map(e => e.id).filter(x => curEval.scope.includes(x) || x === id);
         }
         if (act === 'vx-b-apply-flip') {
+          delete ov.predicate;
           const flip = curEval.flips.find(f => f.entityId === id);
           if (flip) { ov.base = curEval.scope.slice(); ov.scope = flip.nextScope.slice(); }
         }
+        if (act === 'vx-b-apply-pred') {
+          const val = trim(document.getElementById('vx-b-pred-input')?.value || '');
+          if (val) ov.predicate = val; else delete ov.predicate;
+        }
+        if (act === 'vx-b-clear-pred') { delete ov.predicate; }
+        if (act === 'vx-b-quick-pred') { ov.predicate = id; }
         ctx.renderMain();
         return true;
       }
@@ -1554,6 +1967,22 @@
       if (rib) rib.innerHTML = renderConstraintFlowSvg(mv.payload, evalRes);
       const det = document.getElementById('vx-flow-detail');
       if (det) det.innerHTML = renderConstraintFlowDetail(id, ver, mv.payload, evalRes);
+      return;
+    }
+    if (e.target.matches('[data-vx-fm-input]')) {
+      const varId = e.target.dataset.vxFmInput;
+      const id = e.target.dataset.id, ver = e.target.dataset.ver;
+      const mv = ctx.state.items.find(i => i.id === id)?.versions.find(v => v.id === ver);
+      if (!mv?.payload || mv.payload.type !== 'formula-model') return;
+      const k = keyOf(id, ver);
+      const ov = (ui.modelOverride[k] ||= { values: {} });
+      ov.values ||= {};
+      ov.values[varId] = Number(e.target.value);
+      const inpDef = mv.payload.inputs.find(x => x.id === varId);
+      const outSpan = document.querySelector(`[data-vx-fm-in-out="${varId}"]`);
+      if (outSpan) outSpan.textContent = `${ov.values[varId]}${inpDef?.unit ? ' ' + inpDef.unit : ''}`;
+      const outBox = document.getElementById('vx-fm-outputs');
+      if (outBox) outBox.innerHTML = renderFormulaOutputs(M().evaluateFormulaModel(mv.payload, ov));
       return;
     }
     if (e.target.id === 'vx-inq-draft') {
@@ -1593,6 +2022,12 @@
     }
     if (e.target.id === 'vx-qt-start') {
       ui.queryStartId = e.target.value;
+      ctx.renderMain();
+      return;
+    }
+    if (e.target.matches('.tb-strip-col')) {
+      const k = keyOf(e.target.dataset.id, e.target.dataset.ver);
+      ui.tableChartCol[k] = Number(e.target.value);
       ctx.renderMain();
       return;
     }

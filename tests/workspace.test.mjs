@@ -733,4 +733,47 @@ test('world packs import idempotently and model/run/impact/bridges API & MCP enf
 
   const bridges2 = (await call('list_bridges')).structuredContent;
   assert.equal(bridges2.staleRuns.length, 1);
+
+  // Dynamic predicate boundary evaluation via MCP
+  const predBoundary = (await call('evaluate_model', {
+    itemId: 'us-econ-sectors', versionId: 'us-econ-sectors-v1',
+    params: { year: 2025, predicate: 'capital * financial < 0' }
+  })).structuredContent;
+  assert.deepEqual(predBoundary.result.matchedIds, ['corporations']);
+  assert.equal(predBoundary.result.predicateError, null);
+
+  // Formula-model evaluate, save_run, revise -> stale detection via MCP
+  const fmEval = (await call('evaluate_model', {
+    itemId: 'model-multiplier-formula', versionId: 'model-multiplier-formula-v1',
+    params: { values: { dG: 20, c: 0.8 } }
+  })).structuredContent;
+  assert.equal(fmEval.engine, 'formula-model');
+  assert.equal(fmEval.result.outputs[1].value, 100);
+
+  const fmRun = (await call('save_run', {
+    revision: revised.revision,
+    modelItemId: 'model-multiplier-formula',
+    modelVersionId: 'model-multiplier-formula-v1',
+    params: { values: { dG: 20, c: 0.8 } },
+    title: '公式模型快照'
+  })).structuredContent;
+  assert.equal(fmRun.engine, 'formula-model');
+
+  const fmRev = await ownerApi.reviseRecord(fmRun.revision, {
+    itemId: 'model-multiplier-formula',
+    parent: 'model-multiplier-formula-v1',
+    title: '支出乘数公式模型 v2',
+    body: '加入固定基数',
+    payload: {
+      type: 'formula-model', title: '支出乘数公式模型 v2',
+      inputs: [
+        { id: 'dG', label: '额外支出 ΔG', value: 10, min: 0, max: 100, step: 1 },
+        { id: 'c', label: '边际消费倾向 c', value: 0.65, min: 0, max: 0.95, step: 0.05 }
+      ],
+      formulas: [{ id: 'dY', label: '产出变化', expr: 'dG / (1 - c) + 5' }]
+    }
+  });
+  assert.ok(fmRev.versionId);
+  const fmImpact = (await call('impact_analysis', { id: 'model-multiplier-formula' })).structuredContent;
+  assert.ok(fmImpact.staleRuns.some(r => r.itemId === fmRun.id));
 });

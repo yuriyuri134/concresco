@@ -380,12 +380,15 @@ test('unified 6-part workspace fuses US economy, inquiry desk, custom models, st
     await page.locator('[data-act="vx-load-pack"][data-id="inquiry-lab"]').click();
     await page.getByRole('status').getByText(/状态实验与查询包/).waitFor();
 
-    // 1. Objects & dynamic boundary: flip by adding finance, save run snapshot
+    // 1. Objects & dynamic boundary: flip by adding finance, apply predicate, save run snapshot
     await page.locator('.sidebar [data-act="vx-go"][data-id="objects"]').click();
     await page.locator('#vx-obj-select').selectOption('us-econ-sectors');
     await page.locator('[data-act="vx-obj-lens"][data-id="boundary"]').click();
     await page.getByRole('button', { name: /纳入金融机构 · 2 项翻转/ }).click();
     await page.locator('.atlas-card tr.selected').first().getByText('294.5').waitFor();
+    await page.locator('#vx-b-pred-input').fill('capital * financial < 0');
+    await page.getByRole('button', { name: '应用条件' }).click();
+    await page.locator('.ax-pred').getByText(/命中\s*1\s*项.*非金融公司/).waitFor();
     await page.getByRole('button', { name: '＋ 保存本次边界运行快照' }).click();
     await page.getByRole('status').getByText(/运行快照已保存.*美国经济七部门账户/).waitFor();
 
@@ -407,14 +410,35 @@ test('unified 6-part workspace fuses US economy, inquiry desk, custom models, st
     await page.locator('[data-act="vx-model-filter"][data-id="runs"]').click();
     await page.locator('.run-card.stale').getByText('条件已变化 · 待复核').first().waitFor();
 
-    // Create a brand new non-US constraint-flow model in browser without touching source code
+    // Create a brand new non-US constraint-flow model in browser and edit it to v2
     await page.getByRole('button', { name: '＋ 新建约束流模型' }).click();
     await page.getByRole('button', { name: '创建约束流模型' }).click();
     await page.getByRole('status').getByText('已创建约束流模型。').waitFor();
     await page.getByText('仓库到商店物流约束流').first().waitFor();
+    await page.getByRole('button', { name: '编辑约束数据' }).click();
+    await page.locator('#f-title').fill('仓库到商店物流约束流 · v2');
+    await page.getByRole('button', { name: '保存为新版本' }).click();
+    await page.getByRole('status').getByText(/约束流新版本/).waitFor();
 
-    // 3. Inquiry desk: fork a question (with XSS string escaped) & pin side-by-side
+    // Create a custom formula model, run snapshot, edit formula -> old snapshot becomes stale
+    await page.getByRole('button', { name: '＋ 新建公式模型' }).click();
+    await page.locator('#f-title').fill('自定义弹性公式');
+    await page.getByRole('button', { name: '创建公式模型' }).click();
+    await page.getByRole('status').getByText('已创建公式模型。').waitFor();
+    await page.locator('.fm-card').getByRole('button', { name: '＋ 保存运行快照' }).click();
+    await page.getByRole('status').getByText(/运行快照已保存.*自定义弹性公式/).waitFor();
+    await page.getByRole('button', { name: '编辑公式规则' }).click();
+    await page.locator('#f-title').fill('自定义弹性公式 · 修订版');
+    await page.getByRole('button', { name: '保存为新版本' }).click();
+    await page.getByRole('status').getByText(/公式模型新版本/).waitFor();
+    await page.locator('[data-act="vx-model-filter"][data-id="runs"]').click();
+    await page.locator('.run-card.stale').filter({ hasText: '自定义弹性公式' }).waitFor();
+
+    // 3. Inquiry desk: graph view toggle, fork a question (with XSS string escaped) & pin side-by-side
     await page.locator('.sidebar [data-act="vx-go"][data-id="inquiry"]').click();
+    await page.getByRole('button', { name: '展开与引用图' }).click();
+    await page.locator('.inq-graph-svg').waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: '研究页' }).click();
     await page.locator('#vx-inq-select').selectOption('inq-ignore-diff');
     await page.getByRole('button', { name: '从选文展开' }).click();
     await page.locator('#f-title').fill('如果允许第三种操作呢？');
@@ -424,7 +448,7 @@ test('unified 6-part workspace fuses US economy, inquiry desk, custom models, st
     await page.locator('.inq-pin').getByText('如果允许第三种操作呢？').waitFor();
     assert.equal(await page.locator('.inq-pin img').count(), 0);
 
-    // 5. Bridges: inspect mapping, create custom mapping
+    // 5. Bridges: inspect mapping, create custom mapping, edit to v2, instantiate borrowed model
     await page.locator('.sidebar [data-act="vx-go"][data-id="bridges"]').click();
     await page.getByText('物流运输网络流').first().waitFor();
     await page.getByRole('button', { name: '＋ 新建跨世界映射' }).click();
@@ -434,6 +458,14 @@ test('unified 6-part workspace fuses US economy, inquiry desk, custom models, st
     await page.getByRole('button', { name: '保存跨世界映射' }).click();
     await page.getByRole('status').getByText('跨世界映射已保存。').waitFor();
     await page.getByText('电力调度 → 金融流动性').first().waitFor();
+    await page.getByRole('button', { name: '编辑映射（新版本）' }).click();
+    await page.locator('#f-limits').fill('电力无银行存款创造机制');
+    await page.getByRole('button', { name: '保存为新版本' }).click();
+    await page.getByRole('status').getByText('已保存跨世界映射新版本。').waitFor();
+    await page.locator('.model-chip').filter({ hasText: '物流运输网络流' }).click();
+    await page.getByRole('button', { name: '按此映射借用生成新模型' }).click();
+    await page.getByRole('status').getByText(/已按映射借用生成新模型|已记录借用关系/).waitFor();
+    await page.locator('main h1').filter({ hasText: '模型与推演' }).waitFor();
 
     // Legacy /studio.html redirects cleanly into unified workspace
     await page.goto(running.origin + '/studio.html#record=us-econ-overview&version=us-econ-overview-v1');

@@ -8,7 +8,227 @@
   const isHttpUrl = v => typeof v === 'string' && /^https?:\/\/[^\s]+$/i.test(v);
   const assert = (ok, msg) => { if (!ok) throw Error(msg); };
   const isRef = r => isObj(r) && isStr(r.itemId, 1, 200) && isStr(r.versionId, 1, 200);
-  const PAYLOAD_TYPES = ['table', 'state-model', 'boundary-model', 'constraint-flow', 'query-tool', 'mapping', 'run'];
+  const PAYLOAD_TYPES = ['table', 'state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool', 'mapping', 'run'];
+
+  // Pure recursive-descent expression parser/evaluator (no eval, no Function).
+  function tokenizeExpr(expr) {
+    assert(typeof expr === 'string' && expr.trim().length > 0 && expr.length <= 500, '表达式不能为空且须 ≤ 500 字符。');
+    const tokens = [];
+    let i = 0;
+    while (i < expr.length) {
+      const ch = expr[i];
+      if (/\s/.test(ch)) { i++; continue; }
+      const two = expr.slice(i, i + 2);
+      if (['&&', '||', '==', '!=', '<=', '>='].includes(two)) {
+        tokens.push({ t: 'op', v: two }); i += 2; continue;
+      }
+      if ('+-*/%^!<>?:(),'.includes(ch)) {
+        tokens.push({ t: ch === '(' || ch === ')' || ch === ',' ? ch : 'op', v: ch }); i++; continue;
+      }
+      if (/[0-9.]/.test(ch)) {
+        let s = '';
+        while (i < expr.length && /[0-9.]/.test(expr[i])) s += expr[i++];
+        if (i < expr.length && (expr[i] === 'e' || expr[i] === 'E')) {
+          s += expr[i++];
+          if (i < expr.length && (expr[i] === '+' || expr[i] === '-')) s += expr[i++];
+          while (i < expr.length && /[0-9]/.test(expr[i])) s += expr[i++];
+        }
+        const num = Number(s);
+        assert(Number.isFinite(num), '表达式包含无效数值：' + s);
+        tokens.push({ t: 'num', v: num }); continue;
+      }
+      if (/[a-zA-Z_]/.test(ch)) {
+        let id = '';
+        while (i < expr.length && /[a-zA-Z0-9_]/.test(expr[i])) id += expr[i++];
+        if (id === 'true' || id === 'false') tokens.push({ t: 'bool', v: id === 'true' });
+        else tokens.push({ t: 'id', v: id });
+        continue;
+      }
+      throw Error('表达式包含不支持的字符：' + ch);
+    }
+    return tokens;
+  }
+
+  function parseExpression(expr) {
+    const tokens = tokenizeExpr(expr);
+    let pos = 0;
+    let nodes = 0;
+    const peek = () => tokens[pos];
+    const next = () => tokens[pos++];
+    const bump = () => { if (++nodes > 256) throw Error('表达式过于复杂。'); };
+    const expect = (t, v) => {
+      const tok = next();
+      assert(tok && tok.t === t && (v === undefined || tok.v === v), '表达式语法错误。');
+      return tok;
+    };
+    const matchOp = (...ops) => {
+      const tok = peek();
+      if (tok && tok.t === 'op' && ops.includes(tok.v)) { pos++; return tok.v; }
+      return null;
+    };
+
+    function ternary() {
+      const cond = orExpr();
+      if (matchOp('?')) {
+        bump();
+        const yes = ternary();
+        expect('op', ':');
+        const no = ternary();
+        return { k: 'tern', c: cond, a: yes, b: no };
+      }
+      return cond;
+    }
+    function orExpr() {
+      let left = andExpr();
+      while (matchOp('||')) { bump(); left = { k: 'bin', op: '||', l: left, r: andExpr() }; }
+      return left;
+    }
+    function andExpr() {
+      let left = eqExpr();
+      while (matchOp('&&')) { bump(); left = { k: 'bin', op: '&&', l: left, r: eqExpr() }; }
+      return left;
+    }
+    function eqExpr() {
+      let left = cmpExpr();
+      let op;
+      while ((op = matchOp('==', '!='))) { bump(); left = { k: 'bin', op, l: left, r: cmpExpr() }; }
+      return left;
+    }
+    function cmpExpr() {
+      let left = addExpr();
+      let op;
+      while ((op = matchOp('<', '<=', '>', '>='))) { bump(); left = { k: 'bin', op, l: left, r: addExpr() }; }
+      return left;
+    }
+    function addExpr() {
+      let left = mulExpr();
+      let op;
+      while ((op = matchOp('+', '-'))) { bump(); left = { k: 'bin', op, l: left, r: mulExpr() }; }
+      return left;
+    }
+    function mulExpr() {
+      let left = unary();
+      let op;
+      while ((op = matchOp('*', '/', '%'))) { bump(); left = { k: 'bin', op, l: left, r: unary() }; }
+      return left;
+    }
+    function unary() {
+      const op = matchOp('-', '!');
+      if (op) { bump(); return { k: 'un', op, x: unary() }; }
+      return power();
+    }
+    function power() {
+      let left = primary();
+      if (matchOp('^')) { bump(); left = { k: 'bin', op: '^', l: left, r: unary() }; }
+      return left;
+    }
+    function primary() {
+      const tok = peek();
+      assert(tok, '表达式不完整。');
+      if (tok.t === 'num' || tok.t === 'bool') { pos++; bump(); return { k: 'lit', v: tok.v }; }
+      if (tok.t === 'id') {
+        pos++; bump();
+        if (peek()?.t === '(') {
+          pos++;
+          const args = [];
+          if (peek()?.t !== ')') {
+            args.push(ternary());
+            while (peek()?.t === ',') { pos++; args.push(ternary()); }
+          }
+          expect(')');
+          return { k: 'call', name: tok.v, args };
+        }
+        return { k: 'var', name: tok.v };
+      }
+      if (tok.t === '(') {
+        pos++;
+        const inner = ternary();
+        expect(')');
+        return inner;
+      }
+      throw Error('表达式语法错误：' + tok.v);
+    }
+
+    const ast = ternary();
+    assert(pos === tokens.length, '表达式存在多余内容。');
+    return ast;
+  }
+
+  const EXPR_FUNCS = {
+    min: { min: 1, max: 16, fn: (...xs) => Math.min(...xs) },
+    max: { min: 1, max: 16, fn: (...xs) => Math.max(...xs) },
+    abs: { min: 1, max: 1, fn: x => Math.abs(x) },
+    round: { min: 1, max: 2, fn: (x, d = 0) => { const f = Math.pow(10, Math.max(0, Math.min(8, Math.trunc(d)))); return Math.round(x * f) / f; } },
+    floor: { min: 1, max: 1, fn: x => Math.floor(x) },
+    ceil: { min: 1, max: 1, fn: x => Math.ceil(x) },
+    sqrt: { min: 1, max: 1, fn: x => { assert(x >= 0, 'sqrt 参数不能为负。'); return Math.sqrt(x); } },
+    clamp: { min: 3, max: 3, fn: (x, lo, hi) => Math.max(lo, Math.min(hi, x)) }
+  };
+
+  function evaluateExpression(expr, env = {}) {
+    const ast = parseExpression(expr);
+    let steps = 0;
+    const ensureFinite = v => {
+      if (typeof v === 'boolean') return v;
+      assert(typeof v === 'number' && Number.isFinite(v), '表达式计算结果无效或溢出。');
+      return v;
+    };
+    const asNum = v => {
+      assert(typeof v === 'number' && Number.isFinite(v), '算术运算需要有限数值。');
+      return v;
+    };
+    function ev(n) {
+      if (++steps > 256) throw Error('表达式求值超出步数限制。');
+      switch (n.k) {
+        case 'lit': return n.v;
+        case 'var': {
+          if (!Object.hasOwn(env, n.name)) {
+            const err = Error('未知变量：' + n.name);
+            err.code = 'missing_var';
+            throw err;
+          }
+          return ensureFinite(env[n.name]);
+        }
+        case 'un': {
+          const x = ev(n.x);
+          return n.op === '!' ? !x : ensureFinite(-asNum(x));
+        }
+        case 'tern': return ev(n.c) ? ev(n.a) : ev(n.b);
+        case 'bin': {
+          if (n.op === '&&') return Boolean(ev(n.l)) && Boolean(ev(n.r));
+          if (n.op === '||') return Boolean(ev(n.l)) || Boolean(ev(n.r));
+          const l = ev(n.l), r = ev(n.r);
+          if (n.op === '==') return l === r;
+          if (n.op === '!=') return l !== r;
+          const a = asNum(l), b = asNum(r);
+          if (n.op === '<') return a < b;
+          if (n.op === '<=') return a <= b;
+          if (n.op === '>') return a > b;
+          if (n.op === '>=') return a >= b;
+          if (n.op === '+') return ensureFinite(a + b);
+          if (n.op === '-') return ensureFinite(a - b);
+          if (n.op === '*') return ensureFinite(a * b);
+          if (n.op === '/') { assert(b !== 0, '不能除以 0。'); return ensureFinite(a / b); }
+          if (n.op === '%') { assert(b !== 0, '取模除数不能为 0。'); return ensureFinite(a % b); }
+          if (n.op === '^') return ensureFinite(Math.pow(a, b));
+          throw Error('不支持的运算符：' + n.op);
+        }
+        case 'call': {
+          if (n.name === 'if') {
+            assert(n.args.length === 3, 'if 函数需要 3 个参数：if(条件, 真值, 假值)。');
+            return ev(n.args[0]) ? ev(n.args[1]) : ev(n.args[2]);
+          }
+          const spec = EXPR_FUNCS[n.name];
+          assert(spec, '不支持的函数：' + n.name);
+          assert(n.args.length >= spec.min && n.args.length <= spec.max, `函数 ${n.name} 参数个数错误。`);
+          const vals = n.args.map(a => asNum(ev(a)));
+          return ensureFinite(spec.fn(...vals));
+        }
+        default: throw Error('无效表达式节点。');
+      }
+    }
+    return ev(ast);
+  }
 
   function checkStateModel(m) {
     assert(isObj(m), '状态模型格式无效。');
@@ -170,6 +390,7 @@
     assert(validGroup(p.base) && validGroup(p.scope), '参照边界 A 与观察边界 B 须为非空且无重复的实体 ID 列表。');
     assert(p.years.includes(p.year), '当前年份必须在 years 列表中。');
     assert(metricIds.has(p.metric), '当前口径必须在 metrics 列表中。');
+    assert(p.predicate === undefined || (typeof p.predicate === 'string' && p.predicate.length <= 200), '条件谓词须为 ≤ 200 字符。');
     return p;
   }
 
@@ -182,10 +403,45 @@
       return valid.length ? valid : fallback.slice();
     };
     const base = normGroup(override.base, p.base);
-    const scope = normGroup(override.scope, p.scope);
+    let scope = normGroup(override.scope, p.scope);
     const year = p.years.includes(Number(override.year)) ? Number(override.year) : p.year;
     const metric = p.metrics.some(m => m.id === override.metric) ? override.metric : p.metric;
     const yIdx = p.years.indexOf(year);
+
+    const predicate = override.predicate !== undefined
+      ? String(override.predicate || '').trim()
+      : String(p.predicate || '').trim();
+    let matchedIds = null;
+    let predicateEmpty = false;
+    let predicateError = null;
+    if (predicate) {
+      if (predicate.length > 200) {
+        predicateError = '条件谓词不能超过 200 字符。';
+      } else {
+        try {
+          parseExpression(predicate);
+          const hits = [];
+          for (const e of p.entities) {
+            const env = { year };
+            for (const m of p.metrics) {
+              const v = e.values?.[m.id]?.[yIdx];
+              if (typeof v === 'number' && Number.isFinite(v)) env[m.id] = v;
+            }
+            try {
+              if (Boolean(evaluateExpression(predicate, env))) hits.push(e.id);
+            } catch (err) {
+              if (err.code === 'missing_var') continue;
+              throw err;
+            }
+          }
+          matchedIds = hits;
+          if (hits.length > 0) scope = hits;
+          else predicateEmpty = true;
+        } catch (err) {
+          predicateError = err.message;
+        }
+      }
+    }
 
     const compareMetrics = (() => {
       const marked = p.metrics.filter(m => m.compareSign);
@@ -253,10 +509,11 @@
     const flipLabel = currentYearRow.flippedMetrics.length
       ? '发生方向翻转（' + currentYearRow.flippedMetrics.join('、') + '）'
       : '未发生方向翻转';
-    const summary = `${year} 年边界对照：A「${nameOf(base)}」[${currentYearRow.a.map(v => v ?? '—').join(' / ')}] vs B「${nameOf(scope)}」[${currentYearRow.b.map(v => v ?? '—').join(' / ')}]，${flipLabel}。单位：${p.unit}。`;
+    const predicateNote = predicate && matchedIds?.length ? `（条件：${predicate}，命中 ${matchedIds.length} 项）` : '';
+    const summary = `${year} 年边界对照${predicateNote}：A「${nameOf(base)}」[${currentYearRow.a.map(v => v ?? '—').join(' / ')}] vs B「${nameOf(scope)}」[${currentYearRow.b.map(v => v ?? '—').join(' / ')}]，${flipLabel}。单位：${p.unit}。`;
 
     return {
-      base, scope, year, metric,
+      base, scope, year, metric, predicate, matchedIds, predicateEmpty, predicateError,
       compareMetrics: compareMetrics.map(m => ({ id: m.id, label: m.label })),
       byYear, current: currentYearRow, diff, flips, disagreements,
       baseLabel: nameOf(base), scopeLabel: nameOf(scope),
@@ -459,9 +716,95 @@
     return p;
   }
 
+  const VAR_ID_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,39}$/;
+  function checkFormulaModel(p) {
+    assert(isObj(p) && p.type === 'formula-model', '公式模型格式无效。');
+    assert(isStr(p.title, 1, 160), '公式模型标题不能为空。');
+    assert(isOptStr(p.description, 2000) && isOptStr(p.unit, 40) && isOptStr(p.assumptions, 4000), '公式模型说明过长。');
+    assert(Array.isArray(p.inputs) && p.inputs.length >= 1 && p.inputs.length <= 16, '输入参数须为 1–16 项。');
+    assert(Array.isArray(p.formulas) && p.formulas.length >= 1 && p.formulas.length <= 16, '公式须为 1–16 条。');
+    const usedIds = new Set();
+    const env = {};
+    for (const inp of p.inputs) {
+      assert(isObj(inp) && typeof inp.id === 'string' && VAR_ID_RE.test(inp.id) && !usedIds.has(inp.id),
+        `输入变量 ID 无效或重复：${inp?.id}`);
+      assert(isStr(inp.label, 1, 80) && isOptStr(inp.unit, 40), '输入变量名称无效。');
+      assert(Number.isFinite(inp.min) && Number.isFinite(inp.max) && inp.min <= inp.max &&
+        Number.isFinite(inp.step) && inp.step > 0 && Number.isFinite(inp.value),
+        `输入变量「${inp.label}」数值范围无效。`);
+      usedIds.add(inp.id);
+      env[inp.id] = Math.max(inp.min, Math.min(inp.max, inp.value));
+    }
+    for (const f of p.formulas) {
+      assert(isObj(f) && typeof f.id === 'string' && VAR_ID_RE.test(f.id) && !usedIds.has(f.id),
+        `公式 ID 无效或与已有变量冲突：${f?.id}`);
+      assert(isStr(f.label, 1, 80) && isStr(f.expr, 1, 500) && isOptStr(f.unit, 40), '公式名称或表达式无效。');
+      const val = evaluateExpression(f.expr, env);
+      usedIds.add(f.id);
+      env[f.id] = val;
+    }
+    return p;
+  }
+
+  function evaluateFormulaModel(p, override = {}) {
+    checkFormulaModel(p);
+    const values = {};
+    const env = {};
+    const src = isObj(override.values) ? override.values : {};
+    for (const inp of p.inputs) {
+      const raw = Object.hasOwn(src, inp.id) ? Number(src[inp.id]) : inp.value;
+      const clamped = round(Math.max(inp.min, Math.min(inp.max, Number.isFinite(raw) ? raw : inp.value)));
+      values[inp.id] = clamped;
+      env[inp.id] = clamped;
+    }
+    const outputs = p.formulas.map(f => {
+      const raw = evaluateExpression(f.expr, env);
+      const val = typeof raw === 'number' ? round(raw) : raw;
+      env[f.id] = raw;
+      return { id: f.id, label: f.label, expr: f.expr, value: val, unit: f.unit || '' };
+    });
+    const outSummary = outputs.map(o => `${o.label} = ${typeof o.value === 'number' ? o.value.toLocaleString('en-US', { maximumFractionDigits: 4 }) : o.value}${o.unit ? ' ' + o.unit : ''}`).join('，');
+    const inSummary = p.inputs.map(inp => `${inp.label}=${values[inp.id]}`).join('、');
+    return {
+      values,
+      outputs,
+      summary: `${p.title}（${inSummary}）：${outSummary}。`
+    };
+  }
+
+  function formatPayloadForDiff(p) {
+    if (!isObj(p)) return '';
+    switch (p.type) {
+      case 'state-model':
+        return `[状态模型] ${p.caption || ''}\n比较: ${p.pair.map(i => p.rows[i]?.[0]).join(' vs ')}\n操作: ${p.actions.map((a, i) => (p.enabled[i] ? '[开] ' : '[关] ') + a).join('、')}\n` +
+          p.rows.map(r => `  ${r[0]} (${r[1]}) -> ${r.slice(2).map(j => p.rows[j]?.[0]).join(', ')}`).join('\n');
+      case 'boundary-model':
+        return `[自由边界模型] ${p.title} (${p.unit})\n默认参照 A: ${p.base.join(', ')}\n默认观察 B: ${p.scope.join(', ')}\n年份: ${p.year}  口径: ${p.metric}` +
+          (p.predicate ? `\n条件谓词: ${p.predicate}` : '') +
+          `\n实体(${p.entities.length}): ` + p.entities.map(e => e.name).join('、');
+      case 'constraint-flow':
+        return `[约束流模型] ${p.title} (${p.unit})\n分组: ${p.groupLabels.join(' / ')}\n已知约束: ${p.useKnown ? '开启' : '关闭'}\n` +
+          p.periods.map((pr, i) => `  ${pr.label}: D=${pr.outflow}, R=${pr.inflow}, T=${pr.total}, Z=${pr.knownExtra || 0}, 假设=${p.assumptions[i]}`).join('\n');
+      case 'formula-model':
+        return `[公式模型] ${p.title}\n输入:\n` +
+          p.inputs.map(inp => `  ${inp.id} (${inp.label}) = ${inp.value} [${inp.min}..${inp.max}]`).join('\n') +
+          `\n公式:\n` + p.formulas.map(f => `  ${f.id} (${f.label}) = ${f.expr}`).join('\n');
+      case 'query-tool':
+        return `[关系查询工具] ${p.title}\n步骤: ${p.steps.join(' → ')}`;
+      case 'mapping':
+        return `[跨世界映射] ${p.sourceWorld} → ${p.targetWorld}\n` +
+          p.correspondences.map(c => `  ${c.from} ↔ ${c.to} [${c.status}]${c.note ? ' · ' + c.note : ''}`).join('\n') +
+          `\n前提: ${p.assumptions}\n失效边界: ${p.limits}`;
+      case 'run':
+        return `[运行快照] ${p.engine} @ ${p.at}\n模型: ${p.modelRef.itemId} (${p.modelRef.versionId})\n摘要: ${p.summary}`;
+      default:
+        return JSON.stringify(p, null, 2);
+    }
+  }
+
   function checkRun(p) {
     assert(isObj(p) && p.type === 'run', '运行快照格式无效。');
-    assert(['state-model', 'boundary-model', 'constraint-flow', 'query-tool'].includes(p.engine), '不支持的运行引擎。');
+    assert(['state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool'].includes(p.engine), '不支持的运行引擎。');
     assert(isRef(p.modelRef), '运行快照必须绑定 modelRef。');
     if (p.inputRefs !== undefined) {
       assert(Array.isArray(p.inputRefs) && p.inputRefs.length <= 12 && p.inputRefs.every(isRef), 'inputRefs 格式无效。');
@@ -480,6 +823,7 @@
       case 'state-model': return checkStateModel(p);
       case 'boundary-model': return checkBoundaryModel(p);
       case 'constraint-flow': return checkConstraintFlow(p);
+      case 'formula-model': return checkFormulaModel(p);
       case 'query-tool': return checkQueryTool(p);
       case 'mapping': return checkMapping(p);
       case 'run': return checkRun(p);
@@ -502,6 +846,10 @@
       case 'constraint-flow': {
         const result = evaluateConstraintFlow(p, params);
         return { engine: 'constraint-flow', result, summary: result.summary };
+      }
+      case 'formula-model': {
+        const result = evaluateFormulaModel(p, params);
+        return { engine: 'formula-model', result, summary: result.summary };
       }
       case 'query-tool': {
         const start = startItemId || params.startItemId;
@@ -664,7 +1012,7 @@
   }
 
   function collectBridges(state) {
-    const modelTypes = new Set(['state-model', 'boundary-model', 'constraint-flow', 'query-tool']);
+    const modelTypes = new Set(['state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool']);
     const models = [];
     const queries = [];
     const mappings = [];
@@ -756,6 +1104,10 @@
     evaluateBoundary,
     checkConstraintFlow,
     evaluateConstraintFlow,
+    evaluateExpression,
+    checkFormulaModel,
+    evaluateFormulaModel,
+    formatPayloadForDiff,
     checkQueryTool,
     allQueryEdges,
     evaluateQuery,

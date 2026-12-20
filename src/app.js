@@ -444,7 +444,8 @@ function vxCtx() {
     workspace, kinds, stateLabels, klabel, space,
     render, renderMain, navigate, choose, modal, closeModal,
     field, selectField, submitFoot, createItem, event, save,
-    persistRender, setWorkspaceState, toast
+    persistRender, setWorkspaceState, toast,
+    diffLines, journeyDiff, compare
   };
 }
 function renderHome() {

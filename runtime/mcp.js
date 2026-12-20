@@ -93,7 +93,7 @@ export function createMcpServer(app) {
         payloadTypes: globalThis.ConcrescoModels?.PAYLOAD_TYPES || ['table'],
         tablePayload: { type: 'table', columnTypes: ['text', 'number'], maxColumns: 30, maxRows: 2000 },
         calculations: { engine: 'concresco-table-v1', operations: ['summary', 'multiplier'] },
-        modelEngines: ['state-model', 'boundary-model', 'constraint-flow', 'query-tool'],
+        modelEngines: ['state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool'],
         scopes: allScopes
       });
     });
@@ -221,7 +221,7 @@ export function createMcpServer(app) {
     relationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRelation(revision, data));
   tool('concresco_run_calculation', 'Run a bounded table calculation (summary or multiplier) on an exact input version.',
     calculationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.runCalculation(revision, data));
-  tool('concresco_evaluate_model', 'Evaluate a state-model, boundary-model, constraint-flow, or query-tool version without mutating workspace state.',
+  tool('concresco_evaluate_model', 'Evaluate a state-model, boundary-model (supports params.predicate), constraint-flow, formula-model, or query-tool version without mutating workspace state.',
     evaluateModelInput.shape, true, data => app.evaluateModel(data));
   tool('concresco_save_run', 'Evaluate a model version and persist the result as an immutable run snapshot record linked to that exact model version.',
     saveRunInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.saveRun(revision, data));
