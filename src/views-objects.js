@@ -435,6 +435,7 @@
           ${payload.description ? `<p class="subtitle">${h(payload.description)}</p>` : ''}
         </div>
         <div class="actions">
+          <button type="button" class="small" data-act="vx-fm-reset" data-id="${h(itemId)}" data-ver="${h(versionId)}">恢复初始参数</button>
           <button type="button" class="small" data-act="vx-fm-edit" data-id="${h(itemId)}" data-ver="${h(versionId)}">编辑公式规则</button>
           <button type="button" class="small primary" data-act="vx-save-run" data-id="${h(itemId)}" data-ver="${h(versionId)}" data-engine="formula-model">＋ 保存运行快照</button>
         </div>
@@ -443,23 +444,37 @@
         <div>
           <div class="ax-tag">输入参数</div>
           ${payload.inputs.map(inp => `<label class="fm-slider">
-            <span class="fm-slider-top"><span>${h(inp.label)} (<code>${h(inp.id)}</code>)</span><output data-vx-fm-in-out="${h(inp.id)}">${evalRes.values[inp.id]}${inp.unit ? ' ' + h(inp.unit) : ''}</output></span>
+            <span class="fm-slider-top"><span>${h(inp.label)}</span><output data-vx-fm-in-out="${h(inp.id)}">${evalRes.values[inp.id]}${inp.unit ? ' ' + h(inp.unit) : ''}</output></span>
             <input type="range" data-vx-fm-input="${h(inp.id)}" data-id="${h(itemId)}" data-ver="${h(versionId)}" min="${inp.min}" max="${inp.max}" step="${inp.step}" value="${evalRes.values[inp.id]}">
           </label>`).join('')}
         </div>
         <div id="vx-fm-outputs">
-          ${renderFormulaOutputs(evalRes)}
+          ${renderFormulaOutputs(evalRes, payload)}
         </div>
       </div>
+      <details class="fm-notes"><summary>查看计算公式</summary>
+        <p>${payload.inputs.map(inp => `${h(inp.id)} = ${h(inp.label)}`).join('，')}</p>
+        ${payload.formulas.map(o => `<div class="fm-out-expr">${h(o.label)} · ${h(o.id)} = ${h(o.expr)}</div>`).join('')}
+      </details>
       ${payload.assumptions ? `<div class="notice" style="margin-top:10px">${h(payload.assumptions)}</div>` : ''}
     </section>`;
   }
 
-  function renderFormulaOutputs(evalRes) {
-    return `<div class="ax-tag">实时计算输出</div>` + evalRes.outputs.map(o => `<div class="fm-out">
-      <div class="subtitle">${h(o.label)} (<code>${h(o.id)}</code>)</div>
-      <div class="fm-out-val">${typeof o.value === 'number' ? o.value.toLocaleString('en-US', { maximumFractionDigits: 4 }) : h(o.value)}${o.unit ? ` <small>${h(o.unit)}</small>` : ''}</div>
-      <div class="fm-out-expr">${h(o.id)} = ${h(o.expr)}</div>
+  function renderFormulaOutputs(evalRes, payload) {
+    const base = M().evaluateFormulaModel(payload);
+    const format = n => typeof n === 'number' ? n.toLocaleString('en-US', { maximumFractionDigits: 6 }) : h(String(n));
+    const compare = (o, i) => {
+      const initial = base.outputs[i].value;
+      if (initial === o.value) return '与初始值相同';
+      const delta = o.value - initial;
+      const unit = o.unit === '%' ? ' 个百分点' : (o.unit ? ' ' + h(o.unit) : '');
+      const diff = typeof o.value === 'number' && typeof initial === 'number' ? ` · ${delta > 0 ? '+' : ''}${format(delta)}${unit}` : '';
+      return `初始 ${format(initial)}${h(o.unit)}${diff}`;
+    };
+    return `<div class="ax-tag">实时计算输出</div>` + evalRes.outputs.map((o,i) => `<div class="fm-out">
+      <div class="subtitle">${h(o.label)}</div>
+      <div class="fm-out-val">${format(o.value)}${o.unit ? ` <small>${h(o.unit)}</small>` : ''}</div>
+      <div class="fm-change">${compare(o,i)}</div>
     </div>`).join('');
   }
 
@@ -1834,6 +1849,10 @@
       case 'vx-new-flow': openNewFlowDialog(ctx); return true;
       case 'vx-f-edit': openEditFlowDialog(ctx, id, ver); return true;
       case 'vx-new-formula': openFormulaEditor(ctx); return true;
+      case 'vx-fm-reset':
+        delete ui.modelOverride[keyOf(id, ver)];
+        ctx.renderMain();
+        return true;
       case 'vx-fm-edit': openFormulaEditor(ctx, id, ver); return true;
       case 'vx-new-state': openStateModelEditor(ctx); return true;
       case 'vx-sm-edit': openStateModelEditor(ctx, id, ver); return true;
@@ -2005,7 +2024,7 @@
       const outSpan = document.querySelector(`[data-vx-fm-in-out="${varId}"]`);
       if (outSpan) outSpan.textContent = `${ov.values[varId]}${inpDef?.unit ? ' ' + inpDef.unit : ''}`;
       const outBox = document.getElementById('vx-fm-outputs');
-      if (outBox) outBox.innerHTML = renderFormulaOutputs(M().evaluateFormulaModel(mv.payload, ov));
+      if (outBox) outBox.innerHTML = renderFormulaOutputs(M().evaluateFormulaModel(mv.payload, ov), mv.payload);
       return;
     }
     if (e.target.id === 'vx-inq-draft') {

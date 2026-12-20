@@ -16,7 +16,13 @@ export const revision = z.string().regex(/^[a-f0-9]{64}$/);
 const title = z.string().trim().min(1).max(160);
 const body = z.string().max(50_000);
 const reason = z.string().max(3000);
+const compositionInput=z.object({
+  featured:z.boolean(),
+  basis:z.array(z.object({itemId:id,versionId:id}).strict()).max(64),
+  views:z.array(z.object({itemId:id,mode:z.enum(['part','trend','bars','model'])}).strict()).max(32)
+}).strict().optional();
 export const recordInput = z.object({
+  composition:compositionInput,
   kind: z.enum(Object.keys(kinds)), title, body, spaceId: id.optional(), payload: z.unknown().optional(),
   replyTo: z.object({
     itemId: id, versionId: id, stance: z.string().trim().min(1).max(50),
@@ -24,6 +30,7 @@ export const recordInput = z.object({
   }).strict().optional()
 }).strict();
 export const revisionInput = z.object({
+  composition:compositionInput,
   itemId: id, parent: id, title, body, note: reason.optional(), payload: z.unknown().optional()
 }).strict();
 
@@ -45,6 +52,7 @@ const journeyInput=z.object({
 }).strict();
 
 export const proposalInput = z.object({
+  composition:compositionInput,
   journey:journeyInput.optional(),
   itemId: id, spaceId: id, base: id, title, body, reason, payload: z.unknown().optional(),
   citations: z.array(z.object({
@@ -330,6 +338,7 @@ function addProposal(state, actor, input, source) {
   const at = isoNow();
   item.versions.push({
     id: versionId, parent: input.base, title: input.title, body: input.body, payload: input.payload,
+    composition:input.composition??item.versions.find(v=>v.id===input.base)?.composition,
     ...(input.journey && { journey: input.journey }), note: input.reason, author: actor.id, at
   });
   state.proposals.push({
@@ -405,12 +414,12 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async createRecord(actor, base, data) {
       return write(actor, 'write', base, 'record.create', state => {
-        const { kind, title, body, spaceId, payload, replyTo } = parse(recordInput, data);
+        const { kind, title, body, spaceId, payload, replyTo, composition } = parse(recordInput, data);
         const space = spaceId ? find(state.spaces, spaceId) : null;
         const recordId = randomUUID();
         const versionId = randomUUID();
         state.items.push({
-          id: recordId, kind, versions: [{ id: versionId, parent: null, title, body, payload, ...(replyTo && { replyTo }), author: actor.id, at: isoNow() }]
+          id: recordId, kind, versions: [{ id: versionId, parent: null, title, body, payload, composition, ...(replyTo && { replyTo }), author: actor.id, at: isoNow() }]
         });
         if (space) space.refs.push({ itemId: recordId, versionId });
         appendEvent(state, actor, '创建记录「' + title + '」', spaceId ?? null);
@@ -419,12 +428,12 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async reviseRecord(actor, base, data) {
       return write(actor, 'write', base, 'record.revise', state => {
-        const { itemId, parent, title, body, note, payload } = parse(revisionInput, data);
+        const { itemId, parent, title, body, note, payload, composition } = parse(revisionInput, data);
         const item = find(state.items, itemId);
         find(item.versions, parent);
         const versionId = randomUUID();
         item.versions.push({
-          id: versionId, parent, title, body, ...(payload !== undefined ? { payload } : {}),
+          id: versionId, parent, title, body, composition:composition??find(item.versions,parent).composition, ...(payload !== undefined ? { payload } : {}),
           note: note ?? '', author: actor.id, at: isoNow()
         });
         appendEvent(state, actor, '创建分支版本「' + title + '」', null);

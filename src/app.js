@@ -446,10 +446,194 @@ function renderJourney(){
     ${visible.length?visible.map(turn).join(''):'<p class="empty">没有符合两项筛选的转折。可选择全部影响或全部参与者。</p>'}
     ${how}<button data-act="journey">回到开头 ↑</button></section>`;
 }
+// Object views use ordinary, adopted records. They have no independent storage.
+const ObjectReading=(()=>{
+  const plain=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:4});
+  function link(s,key,label,cls=''){
+    const t=ref(s,key),v=t&&version(key,t.versionId);
+    if(!v)return '<span class="meta">已移出本空间</span>';
+    if(structureHead(s)?.parts.some(p=>p.members.includes(key)))
+      return readLink(s,key,h(label||v.title),'',cls);
+    return `<button class="textlink" data-act="select" data-id="${h(key)}" data-ver="${h(v.id)}">${h(label||v.title)}</button>`;
+  }
+  function digest(s,index,limit=false){
+    const {claims,affected}=index;
+    const pending=claims.filter(([id])=>affected.has(id));
+    const rows=[...pending,...claims.filter(([id,v])=>v.composition.featured&&!affected.has(id))];
+    if(!rows.length)return '';
+    if(limit)return `<div class="depth-status">${pending.length?'有 '+pending.length+' 项判断待复核':'已采用的认识'}　${link(s,rows[0][0])}</div>`;
+    return `<section class="depth-digest" aria-label="本空间的认识"><h3>我们目前的认识</h3>
+      ${rows.map(([id,v])=>`<div class="${affected.has(id)?'pending':''}"><span>${affected.has(id)?'依据有变化 · 待复核':v.parent?'已修订':'已采用'}</span>
+      ${link(s,id)}<p>${h(short(v.body.split('\n')[0],176))}</p></div>`).join('')}</section>`;
+  }
+  // Match observations by period and column identity. A unit change is a new column.
+  function difference(a,b){
+    const x=a?.payload,y=b?.payload;
+    if(!x||!y||x.type!==y.type)return '';
+    if(x.type==='boundary-model'){
+      const key=q=>JSON.stringify([q.unit,q.scope,q.base,q.predicate||'',q.metrics,q.entities.map(e=>[e.id,e.name,e.seriesCodes])]);
+      if(key(x)!==key(y))return '统计范围或指标变化，请重新核对条件。';
+      const prev=ConcrescoModels.evaluateBoundary(x),next=ConcrescoModels.evaluateBoundary(y);
+      const changes=next.byYear.flatMap(row=>{
+        const old=prev.byYear.find(t=>t.year===row.year);
+        if(!old)return [row.year+' 新增'];
+        if(JSON.stringify(old.flippedMetrics)===JSON.stringify(row.flippedMetrics))return [];
+        return [row.year+' 年，翻转指标由「'+(old.flippedMetrics.join('、')||'无')+'」变成「'+(row.flippedMetrics.join('、')||'无')+'」'];
+      });
+      return changes.join('。')||'共同年份的翻转指标未改变，请核对金额及年份范围。';
+    }
+    if(x.type==='table'){
+      if(JSON.stringify(x.columns)!==JSON.stringify(y.columns))return '列定义有变化，请核对口径。';
+      const prev=new Map(x.rows.map(row=>[row[0],row]));
+      if(prev.size!==x.rows.length||new Set(y.rows.map(r=>r[0])).size!==y.rows.length)return '首列有重复值，需逐行核对。';
+      const delta=[];
+      for(const row of y.rows){
+        const old=prev.get(row[0]);prev.delete(row[0]);
+        if(!old){delta.push(row[0]+' 新增');continue;}
+        row.forEach((cell,i)=>{if(cell!==old[i])delta.push(row[0]+' '+x.columns[i].name+' '+old[i]+' → '+cell);});
+      }
+      for(const key of prev.keys())delta.push(key+' 移除');
+      return delta.length?delta.length+' 处数据变动。'+delta.slice(0,4).join('，'):'表格数据未变，请核对说明。';
+    }
+    if(x.type==='formula-model'){
+      const prev=ConcrescoModels.evaluateFormulaModel(x),next=ConcrescoModels.evaluateFormulaModel(y);
+      return next.outputs.flatMap(o=>{
+        const old=prev.outputs.find(q=>q.id===o.id&&q.unit===o.unit);
+        return old&&old.value!==o.value?[o.label+' '+old.value+' → '+o.value]:[];
+      }).join('，')||'检查默认参数、单位和计算公式。';
+    }
+    return '';
+  }
+  function status(s,c,idx){
+    const v=c.here,info=v.composition,issues=idx.affected.get(c.id)||[];
+    const pending=state.proposals.filter(p=>p.itemId===c.id&&p.spaceId===s.id&&p.status==='open');
+    const old=v.parent&&version(c.id,v.parent);
+    const children=idx.claims.filter(([,x])=>x.composition.basis.some(r=>r.itemId===c.id));
+    const tag=issues.length?'待复核':info?.featured?'已收入首页':'依据已对齐';
+    const changes=issues.map(q=>{
+      const name=idx.adopted.get(q.itemId)?.title||version(q.itemId,q.versionId)?.title;
+      if(q.via)return `<p>先复核上游判断　${link(s,q.itemId,name)}</p>`;
+      const from=version(q.itemId,q.versionId),to=idx.adopted.get(q.itemId);
+      return `<p>${link(s,q.itemId,name)}　${numberOf(q.itemId,q.versionId)} → ${to?numberOf(q.itemId,to.id):'已移出'}</p>
+        <p>${h(difference(from,to))}</p>`;
+    }).join('');
+    return `${info?.basis.length?`<div class="depth-evidence ${issues.length?'pending':''}"><strong>${tag}</strong>
+      ${changes}
+      <details><summary>依据与版本 · ${info.basis.length}</summary>
+      ${info.basis.map(r=>`<div>${link(s,r.itemId)}　${originLink(r.itemId,r.versionId,'引用时 '+numberOf(r.itemId,r.versionId))}</div>`).join('')}
+      </details>
+      ${old?`<details><summary>修订前的判断</summary><p>${h(old.body)}</p>${originLink(c.id,old.id,'查看原版')}</details>`:''}
+      ${issues.length?`<button class="small" data-act="compose-view" data-id="${h(c.id)}">复核与修订</button>`:''}</div>`:''}
+      ${children.map(([id,a])=>`<aside class="depth-ref">${idx.affected.has(id)?'待复核':'据此形成'}　${link(s,id)}<br>${h(short(a.body.split('\n')[0],128))}</aside>`).join('')}
+      ${pending.map(p=>`<button class="small" data-act="compare" data-id="${h(p.id)}">比较待采用的修订</button>`).join('')}`;
+  }
+  function spark(vals,k){
+    const min=Math.min(...vals),max=Math.max(...vals);
+    const coords=vals.map((n,i)=>[3+128*i/Math.max(1,vals.length-1),max===min?15:27-24*(n-min)/(max-min)]);
+    return `<svg viewBox="0 0 134 30" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.8" points="${coords.map(p=>p.join(',')).join(' ')}"/><circle cx="${coords[k][0]}" cy="${coords[k][1]}" r="3" fill="currentColor"/></svg>`;
+  }
+  function charts(s,c,tables){
+    if(!tables.length)return '';
+    const active=tables.find(t=>t.itemId===readPosition?.chart)||tables[0];
+    const v=c.adopted.get(active.itemId),p=v.payload;
+    const go=(key,period)=>'#'+new URLSearchParams({read:s.id,focus:c.id,part:c.active.id,year:period||'',chart:key});
+    const tabs=tables.map(t=>`<a href="${h(go(t.itemId,readPosition?.year))}" aria-current="${t===active}">${h(c.adopted.get(t.itemId).title)}</a>`).join('');
+    const selected=p.rows.findIndex(r=>String(r[0])===readPosition?.year);
+    const k=selected>=0?selected:p.rows.length-1;
+    if(k<0||p.columns.length<2||p.columns.slice(1).some(t=>t.type!=='number')||new Set(p.rows.map(r=>String(r[0]))).size!==p.rows.length)
+      return `<div class="depth-chart"><div class="depth-tabs">${tabs}</div>请使用首列唯一、其余列为数值的表。${link(s,active.itemId)}</div>`;
+    const row=p.rows[k],max=Math.max(...row.slice(1).map(Math.abs),1e-12);
+    const bars=active.mode==='bars';
+    return `<section class="depth-chart" data-focus="${h(c.id)}" data-part="${h(c.active.id)}" aria-label="数据视角">
+      <div class="depth-tabs">${tabs}</div>
+      <p>${h(v.body.split('\n')[0])}</p>
+      <div class="depth-periods">${p.rows.map((r,i)=>`<a href="${h(go(active.itemId,String(r[0])))}" aria-current="${i===k}">${h(r[0])}</a>`).join('')}</div>
+      <div class="depth-key">${h(row[0])} · ${bars?'条长按本期绝对值比较':'各行按自身范围显示走势'}　${k?'差额 = 本期 − '+h(p.rows[k-1][0]):'首期'}</div>
+      ${p.columns.slice(1).map((col,i)=>{
+        const values=p.rows.map(r=>r[i+1]),n=values[k],before=values[k-1],diff=n-before;
+        const glyph=bars?`<div class="depth-bar"><i style="width:${100*Math.abs(n)/max}%"></i></div>`:spark(values,k);
+        return `<div class="depth-row"><span>${h(col.name)}</span>${glyph}<strong>${plain(n)}</strong><small>${k?(diff>0?'+':'')+plain(+diff.toFixed(5)):'—'}</small></div>`;
+      }).join('')}
+      ${link(s,active.itemId,'查原表与出处 ↗')}
+    </section>`;
+  }
+  function panels(s,c){
+    const views=c.here.composition?.views||[];
+    const get=t=>c.adopted.get(t.itemId);
+    const tables=views.filter(t=>['trend','bars'].includes(t.mode)&&get(t)?.payload?.type==='table');
+    const parts=views.filter(t=>t.mode==='part'&&get(t));
+    const model=views.find(t=>t.mode==='model'&&get(t)?.payload?.type==='formula-model');
+    const missing=views.filter(t=>t!==model&&!parts.includes(t)&&!tables.includes(t));
+    return charts(s,c,tables)+(parts.length?`<section class="depth-parts"><h3>展开内部构成</h3>${parts.map((t,i)=>
+      `<div><b>${String(i+1).padStart(2,'0')}</b><span>${link(s,t.itemId)}<small>${h(short(get(t).body.split('\n')[0],102))}</small></span></div>`).join('')}</section>`:'')+
+      (model?`<div class="depth-lab"><p>${link(s,model.itemId,'打开模型与假设 ↗')}</p>${ConcrescoViews.renderFormulaWorkspace(model.itemId,get(model).id,get(model).payload)}</div>`:'')+
+      (missing.length?`<p class="notice warn">${missing.length} 项构成已移出或类型变化，请重新编排。</p>`:'');
+  }
+  function edit(key){
+    const s=space(current),v=currentV(key,s);
+    if(!s||!v||v.payload?.type==='run'||v.payload?.type==='table')return;
+    const idx=ConcrescoDomain.reviewIndex(state,s),old=v.composition||{views:[],basis:[],featured:false};
+    const ids=[...new Set([...old.views,...old.basis,...s.refs].map(r=>r.itemId))].filter(id=>id!==key);
+    const rows=ids.map((id,i)=>{
+      const x=idx.adopted.get(id),type=x?.payload?.type;
+      const mode=old.views.find(r=>r.itemId===id)?.mode;
+      const prior=old.basis.find(r=>r.itemId===id);
+      const options=[['','不展示'],['part','组成部分'],...(type==='table'?[['trend','分列走势'],['bars','同单位条形图']]:[]),
+        ...(type==='formula-model'&&v.payload?.type!=='formula-model'?[['model','嵌入试算']]:[])];
+      return `<div class="depth-choice">
+        <span>${h(x?.title||first(id)?.title)} ${x?numberOf(id,x.id):'已移出'}</span>
+        <select aria-label="呈现方式 ${i+1}" name="mode${i}">${options.map(([val,label])=>`<option value="${val}" ${mode===val?'selected':''}>${label}</option>`).join('')}</select>
+        <label><input type="checkbox" name="cite${i}" ${prior&&x?'checked':''} ${x?'':'disabled'}>依据</label></div>`;
+    }).join('');
+    const refresh=idx.affected.has(key);
+    modal('编排与复核',`${field('标题','title',v.title,'input','maxlength="160" required')}
+      ${field('当前判断或说明','body',v.body,'textarea','maxlength="50000" style="min-height:140px"')}
+      <label><input type="checkbox" name="featured" ${old.featured?'checked':''}> 采用后在本空间首页展示首段</label>
+      <details><summary>选择构成、表格、试算和判断依据</summary>
+      <p class="subtitle">展示跟随空间采用的版本。依据会固定到提交时的采用版本。条形图请选同单位数据。每页可嵌入一个试算。</p>${rows}</details>
+      ${refresh?'<label class="notice"><input type="checkbox" name="checked" required> 已核对变化，按当前勾选的依据重新提交</label>':''}
+      ${field('修订说明','reason','','textarea','required maxlength="3000"') }`,submitFoot('提交并比较'),async form=>{
+        const views=[],basis=[];
+        if(ref(space(s.id),key)?.versionId!==v.id)throw Error('原版本已变化，请重开复核。');
+        ids.forEach((id,i)=>{
+          const mode=form.get('mode'+i);
+          const r=ref(space(s.id),id);
+          if(mode&&!r)throw Error('请移除已不在空间中的构成。');
+          if(mode)views.push({itemId:id,mode});
+          if(form.has('cite'+i)){
+            if(!r||r.versionId!==idx.adopted.get(id)?.id)throw Error('依据已变化，请重开复核。');
+            basis.push({itemId:id,versionId:r.versionId});
+          }
+        });
+        const composition={views,basis,featured:form.has('featured')};
+        const title=trim(form.get('title')),body=String(form.get('body')),reason=trim(form.get('reason'));
+        if(!title||!reason)throw Error('请填写标题与说明。');
+        if(title===v.title&&body===v.body&&JSON.stringify(old)===JSON.stringify(composition))throw Error('当前没有变化。');
+        const next=structuredClone(state),pid=uid(),vid=uid();
+        const {replyTo,...copy}=v;
+        next.items.find(i=>i.id===key).versions.push({...copy,id:vid,parent:v.id,at:now(),author:state.author,note:reason,title,body,composition});
+        next.proposals.push({id:pid,itemId:key,spaceId:s.id,base:v.id,next:vid,reason,status:'open',author:state.author,at:now()});
+        next.events.unshift({id:uid(),spaceId:s.id,at:now(),author:state.author,text:'提交编排与复核 · '+title});
+        await saveDiscussion(next);
+        closeModal();render();compare(pid);
+      });
+    watchDraft();
+  }
+  function description(v){
+    const x=v.composition;
+    if(!x)return '';
+    const labels={part:'组成',bars:'条形图',trend:'走势',model:'试算'};
+    return ['','首页展示 '+(x.featured?'是':'否'),...x.views.map(r=>labels[r.mode]+' · '+(first(r.itemId)?.title||r.itemId)),
+      ...x.basis.map(r=>'依据 · '+(version(r.itemId,r.versionId)?.title||r.itemId)+' '+numberOf(r.itemId,r.versionId))].join('\n');
+  }
+  return {panels,digest,status,edit,description};
+})();
+
+
 function journeyDiff(v){
-  if(!v.journey)return diffContent(v);
+  if(!v.journey)return diffContent(v)+ObjectReading.description(v);
   const j=v.journey;
-  return [diffContent(v),'','发展脉络',j.now,j.open,j.note,...j.steps.flatMap(s=>[
+  return [diffContent(v)+ObjectReading.description(v),'','发展脉络',j.now,j.open,j.note,...j.steps.flatMap(s=>[
     `${s.when} · ${s.title} [${s.id}] · ${evidenceLabels[s.basis]}`,s.before,s.insight,
     ...s.people.map(p=>p.name+' · '+p.action),s.after,'接续 '+s.parents.join(' / '),
     ...s.sources.map(a=>sourceLabels[a.kind]+' · '+a.label+' · '+(a.kind==='record'?a.itemId+' / '+a.versionId:a.locator+' · '+a.text))
@@ -466,6 +650,7 @@ function readUrl(s,id='',part='',year=''){
   if(id)q.set('focus',id);
   if(part)q.set('part',part);
   if(year)q.set('year',year);
+  if(readPosition?.chart&&id===readPosition.focus&&s.id===readPosition.id&&year===readPosition.year)q.set('chart',readPosition.chart);
   return '#'+q;
 }
 function readLink(s,id,label,part='',cls='',year=''){
@@ -480,6 +665,7 @@ function guideShelf(){
       <div class="read-meta">从事物开始　/　${sections.length} 个视角</div>
       <h2>${readLink(s,'',h(s.name)+' ↗')}</h2>
       <p>${h(short(here.body.split('\n')[0],140))}</p>
+      ${ObjectReading.digest(s,ConcrescoDomain.reviewIndex(state,s),true)}
       <div class="read-choices">${sections.map(p=>readLink(s,p.entryId||p.members[0],h(p.name),p.id)).join('')}</div>
     </article>`;
   }).join('')}</section>`;
@@ -567,6 +753,7 @@ function readPage(){
   const legacy=ConcrescoModels.parseLegacyMarker(v.body);
   const prose=legacy?.kind==='legacy-atlas'?v.body.split('\n').filter(t=>!t.startsWith('Concresco · #object=')).join('\n'):v.body;
   const {body,sources}=readSources(prose,p?.source,p?.edition);
+  const idx=ConcrescoDomain.reviewIndex(state,s);
   const prior=v.replyTo;
   const map=`<nav class="read-map" aria-label="整体与局部">
     <div class="read-meta">全貌与局部</div>
@@ -594,7 +781,10 @@ function readPage(){
       ${paths.length>1?`<div class="read-choices">也在${paths.filter(a=>a!==active).map(a=>local(id,a.name,a.id)).join('')}</div>`:''}
       ${prior?`<aside class="read-reply">${targetLink(prior.itemId,prior.versionId,'← 回到原判断')}<blockquote>${h(prior.quote||version(prior.itemId,prior.versionId)?.title)}</blockquote></aside>`:''}
       ${c.responses.map(r=>{const rv=r.versions[0];return `<aside class="read-reply"><b>${h(rv.replyTo.stance)}</b> · ${targetLink(r.id,rv.id,rv.title)}<p>${h(short(rv.body.split('\n')[0],175))}</p></aside>`;}).join('')}
+      ${ObjectReading.status(s,c,idx)}
       <div class="read-prose">${body}</div>
+      ${ObjectReading.panels(s,c)}
+      ${front?ObjectReading.digest(s,idx):''}
       ${readNetwork(s,c,front)}
       ${tool||''}
       ${sources}
@@ -603,6 +793,7 @@ function readPage(){
       <div class="actions read-actions">
         ${v.journey?button('journey','查看发展脉络'):''}
         ${p&&['formula-model','constraint-flow','state-model','boundary-model','query-tool'].includes(p.type)?button('vx-open-model','进入模型推演'):''}
+        ${!['run','table'].includes(p?.type)?button('compose-view','编排与复核'):''}
         ${button('vx-open-inquiry','划选与研究')+button('respond','写回应')+button('select','版本与提议')}
       </div>
       ${c.joins.length?`<div class="read-joins"><h3>沿联系继续</h3>${c.joins.map(j=>readLink(s,j.other,`<small>${j.out?'→':'←'} ${h(j.label)}</small><span>${h(adopted.get(j.other).title)}</span>`)).join('')}</div>`:''}
@@ -976,7 +1167,7 @@ function editSpace(){const s=space(current);if(!s)return;modal('编辑空间',fi
 function linkItem(){const s=space(current);if(!s)return;const available=state.items.filter(i=>!ref(s,i.id));if(!available.length){toast('所有记录都已引用到此空间。');return}const opts=available.flatMap(i=>i.versions.map((v,j)=>[`${i.id}|${v.id}`,`${v.title} · v${j+1}`]));modal('引用已有记录',`<p class="desc">选择确切版本。记录本身仍保持独立，其他空间的采用状态不会改变。</p>${selectField('记录及版本','record',opts,opts[0][0])}`,submitFoot('引用'),async f=>{const [id,v]=String(f.get('record')).split('|');if(ref(s,id)||!version(id,v))throw Error('引用已存在或版本无效。');if(workspace.enabled){const next=await workspace.reference(s.id,id,v);closeModal();selected=id;selectedVersion=v;detailOpen=true;setWorkspaceState(next);toast('已引用原记录。');return}s.refs.push({itemId:id,versionId:v});event(`引用「${version(id,v).title}」`,s.id);closeModal();selected=id;selectedVersion=v;detailOpen=true;persistRender('已引用原记录。')})}
 function linkToSpace(){const i=item(selected),v=version(selected,selectedVersion)||currentV(selected);const opts=state.spaces.filter(s=>!ref(s,i.id)).map(s=>[s.id,s.name]);if(!opts.length){toast('所有现有空间都已引用此记录；可以形成新空间。');return}modal('引用到已有空间',`<p class="desc">引用「${h(v.title)}」v${i.versions.indexOf(v)+1}，不复制原件。</p>${selectField('目标空间','space',opts,opts[0][0])}`,submitFoot('引用'),async f=>{const s=space(String(f.get('space')));if(!s||ref(s,i.id))throw Error('目标空间或引用无效。');if(workspace.enabled){const next=await workspace.reference(s.id,i.id,v.id);closeModal();setWorkspaceState(next);toast('引用已建立。');return}s.refs.push({itemId:i.id,versionId:v.id});event(`引用「${v.title}」`,s.id);closeModal();persistRender('引用已建立。')})}
 function relation(){const i=item(selected);const opts=state.items.filter(a=>a.id!==i.id).map(a=>[a.id,title(a.id)]);if(!opts.length){toast('至少需要两条记录。');return}modal('建立关系',`<p class="desc">从「${h(title(i.id))}」指向另一条记录。关系类型由参与者决定。</p>${selectField('目标记录','to',opts,opts[0][0])}${field('关系类型','type','相关','input','required maxlength="50"')}`,submitFoot('建立关系'),f=>{const to=String(f.get('to')),type=trim(f.get('type'));if(!item(to)||!type)throw Error('请选择目标并填写关系类型。');if(state.relations.some(r=>r.from===i.id&&r.to===to&&r.type===type))throw Error('同样的关系已存在。');state.relations.push({id:uid(),from:i.id,to,type});event(`建立关系「${title(i.id)}」—${type}→「${title(to)}」`,space(current)?.id||null);closeModal();persistRender('关系已建立。')})}
-function propose(mode){const i=item(selected),v=version(i.id,selectedVersion)||currentV(i.id),s=space(current),isProposal=mode==='propose'&&ref(s,i.id)?.versionId===v.id;if(v.payload?.type==='table'){editTable(i,v,isProposal);return}modal(isProposal?'提出修改':'创建分支版本',`<p class="desc">基于 v${i.versions.indexOf(v)+1} 创建新的不可覆盖版本。${v.journey?'将原样保留发展脉络。修改转折内容请通过 MCP 提交。':''}${isProposal?'提议待讨论，当前空间的采用版本保持不变。':'此操作不自动改变任何空间的采用版本。可引用至新空间作为独立发展方向。'}</p>${field('标题','title',v.title,'input','required maxlength="160"')}${field('新内容','body',v.body,'textarea','maxlength="50000" style="min-height:230px"')}${field(isProposal?'为什么提出这一改变？':'版本说明','reason','','textarea','maxlength="3000" style="min-height:74px" placeholder="改变了什么、依据是什么（可选）"')}`,submitFoot(isProposal?'提交提议':'创建版本'),f=>{const t=trim(f.get('title')),body=String(f.get('body')),reason=trim(f.get('reason'));if(!t)throw Error('请输入标题。');if(t===v.title&&body===v.body)throw Error('内容没有发生改变。');const n={id:uid(),parent:v.id,title:t,body,...(v.payload&&{payload:structuredClone(v.payload)}),...(v.journey&&{journey:v.journey}),author:state.author,at:now(),note:reason};i.versions.push(n);if(isProposal){state.proposals.push({id:uid(),spaceId:s.id,itemId:i.id,base:v.id,next:n.id,reason,status:'open',author:state.author,at:now()});event(`提出对「${v.title}」的修改：v${i.versions.length}（尚未采用）`,s.id)}else event(`从「${v.title}」创建分支版本 v${i.versions.length}`,s?.id||null);selectedVersion=n.id;closeModal();if(isProposal)tab='contributions';persistRender(isProposal?'提议已提交，原版本不变。':'分支版本已创建。')})}
+function propose(mode){const i=item(selected),v=version(i.id,selectedVersion)||currentV(i.id),s=space(current),isProposal=mode==='propose'&&ref(s,i.id)?.versionId===v.id;if(v.payload?.type==='table'){editTable(i,v,isProposal);return}modal(isProposal?'提出修改':'创建分支版本',`<p class="desc">基于 v${i.versions.indexOf(v)+1} 创建新的不可覆盖版本。${v.journey?'将原样保留发展脉络。修改转折内容请通过 MCP 提交。':''}${isProposal?'提议待讨论，当前空间的采用版本保持不变。':'此操作不自动改变任何空间的采用版本。可引用至新空间作为独立发展方向。'}</p>${field('标题','title',v.title,'input','required maxlength="160"')}${field('新内容','body',v.body,'textarea','maxlength="50000" style="min-height:230px"')}${field(isProposal?'为什么提出这一改变？':'版本说明','reason','','textarea','maxlength="3000" style="min-height:74px" placeholder="改变了什么、依据是什么（可选）"')}`,submitFoot(isProposal?'提交提议':'创建版本'),f=>{const t=trim(f.get('title')),body=String(f.get('body')),reason=trim(f.get('reason'));if(!t)throw Error('请输入标题。');if(t===v.title&&body===v.body)throw Error('内容没有发生改变。');const n={id:uid(),parent:v.id,title:t,body,...(v.composition&&{composition:v.composition}),...(v.payload&&{payload:structuredClone(v.payload)}),...(v.journey&&{journey:v.journey}),author:state.author,at:now(),note:reason};i.versions.push(n);if(isProposal){state.proposals.push({id:uid(),spaceId:s.id,itemId:i.id,base:v.id,next:n.id,reason,status:'open',author:state.author,at:now()});event(`提出对「${v.title}」的修改：v${i.versions.length}（尚未采用）`,s.id)}else event(`从「${v.title}」创建分支版本 v${i.versions.length}`,s?.id||null);selectedVersion=n.id;closeModal();if(isProposal)tab='contributions';persistRender(isProposal?'提议已提交，原版本不变。':'分支版本已创建。')})}
 function diffLines(a,b){let A=a.split('\n'),B=b.split('\n');if(A.length*B.length>1000000)return {a:A.map(l=>[l,'']),b:B.map(l=>[l,'']),limited:true};let dp=Array.from({length:A.length+1},()=>new Uint32Array(B.length+1));for(let i=A.length-1;i>=0;i--)for(let j=B.length-1;j>=0;j--)dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);let x=0,y=0,aa=[],bb=[];while(x<A.length||y<B.length){if(x<A.length&&y<B.length&&A[x]===B[y]){aa.push([A[x++],'']);bb.push([B[y++],''])}else if(y<B.length&&(x===A.length||dp[x][y+1]>=dp[x+1][y])){bb.push([B[y++],'add'])}else aa.push([A[x++],'del'])}return{a:aa,b:bb,limited:false}}
 function publicationLink(proposal){
  const url=proposal.source?.url;
@@ -1013,6 +1204,7 @@ case'turn-reply':{
   respond(r.itemId,r.versionId,()=>focusStep(id),step);
   break;
 }
+case'compose-view':ObjectReading.edit(id);break;
 case'read-space':navigate(id,'structure');break;
 case'home':navigate('all','home');break;
 case'all-history':navigate('all','history');break;
@@ -1034,7 +1226,7 @@ function applyInitialHash(){
  if(raw.startsWith('read=')){
   const q=new URLSearchParams(raw);
   current=q.get('read');
-  readPosition={id:current,focus:q.get('focus')||'',part:q.get('part')||'',year:q.get('year')||''};
+  readPosition={id:current,focus:q.get('focus')||'',part:q.get('part')||'',year:q.get('year')||'',chart:q.get('chart')||''};
   tab='read';window.scrollTo(0,0);return;
  }
  current='all';
@@ -1055,8 +1247,15 @@ function applyInitialHash(){
 applyInitialHash();
 window.addEventListener('hashchange', () => {
  if (workspace.busy || workspace.dirty) return;
+ const oldChart=document.querySelector('.depth-chart');
+ const next=new URLSearchParams(location.hash.slice(1));
+ const chartY=oldChart && next.has('chart') && next.get('read')===current &&
+   oldChart.dataset.focus===next.get('focus') && oldChart.dataset.part===next.get('part')
+   ? oldChart.getBoundingClientRect().top : null;
  applyInitialHash();
  render();
+ const chart=document.querySelector('.depth-chart');
+ if(chart && chartY!==null)window.scrollBy(0,chart.getBoundingClientRect().top-chartY);
 });
 render();
 document.addEventListener('change', event=>{

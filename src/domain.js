@@ -86,6 +86,7 @@ function validate(x){
 
  // A response is an independent record. Its original citation never follows an adoption pointer.
  for(const i of x.items) for(const v of i.versions) {
+   checkComposition(i,v,it);
    if(v.journey!==undefined){
      if(v.payload!==undefined)throw Error('请在独立文字记录中撰写发展脉络。');
      validateJourney(v.journey,it,i,v);
@@ -193,5 +194,63 @@ function readingContext(state,space,focus,partId){
   return {root,sections,active,id,here,paths,joins,responses,adopted};
 }
 
-globalThis.ConcrescoDomain=Object.freeze({readingContext,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
+// View references follow space adoption. Evidence references pin an exact version.
+// Do not treat links, historical quotes, or newer drafts as evidence changes.
+function checkComposition(owner,version,lookup){
+  const c=version.composition;
+  if(c===undefined)return;
+  if(!c||!Array.isArray(c.views)||!Array.isArray(c.basis)||typeof c.featured!=='boolean'||
+    c.views.length>32||c.basis.length>64)throw Error('对象构成格式无效。');
+  for(const refs of [c.views,c.basis]){
+    const seen=new Set();
+    for(const r of refs){
+      const other=r&&lookup(r.itemId);
+      if(!other||owner.id===r.itemId||seen.has(r.itemId))throw Error('不能引用自身、重复或不存在的记录。');
+      seen.add(r.itemId);
+      if(refs===c.basis){
+        if(!other.versions.some(v=>v.id===r.versionId))throw Error('依据必须固定到已有版本。');
+      }else if(!['part','trend','bars','model'].includes(r.mode))throw Error('未知的呈现方式。');
+    }
+  }
+  if(c.views.filter(r=>r.mode==='model').length>1||
+     version.payload?.type==='formula-model'&&c.views.some(r=>r.mode==='model'))
+    throw Error('同一页只能展开一个交互模型。');
+}
+function evidenceOf(v){
+  const p=v.payload,refs=[...(v.composition?.basis||[])];
+  if(p?.type==='run')refs.push(p.modelRef,...(p.inputRefs||[]));
+  if(p?.type==='table'&&p.run)refs.push(p.run.input);
+  return refs;
+}
+function reviewIndex(state,space){
+  const all=new Map(state.items.map(i=>[i.id,i]));
+  const adopted=new Map(space.refs.map(r=>[r.itemId,all.get(r.itemId)?.versions.find(v=>v.id===r.versionId)]));
+  const affected=new Map(),downstream=new Map(),queue=[];
+  for(const [id,v] of adopted){
+    if(!v)continue;
+    for(const ref of evidenceOf(v)){
+      const current=adopted.get(ref.itemId);
+      if(current?.id!==ref.versionId){
+        if(!affected.has(id)){affected.set(id,[]);queue.push(id);}
+        affected.get(id).push({...ref,current:current?.id||null});
+      }else{
+        if(!downstream.has(ref.itemId))downstream.set(ref.itemId,[]);
+        downstream.get(ref.itemId).push(id);
+      }
+    }
+  }
+  // Breadth first, bounded even for a cycle involving several objects.
+  for(let i=0;i<queue.length;i++){
+    const upstream=queue[i];
+    for(const id of downstream.get(upstream)||[]){
+      if(affected.has(id))continue;
+      affected.set(id,[{via:upstream,itemId:upstream,versionId:adopted.get(upstream).id}]);
+      queue.push(id);
+    }
+  }
+  const claims=[...adopted].filter(([,v])=>v?.composition?.featured||v?.composition?.basis.length);
+  return {adopted,affected,claims,downstream};
+}
+
+globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
 })();
