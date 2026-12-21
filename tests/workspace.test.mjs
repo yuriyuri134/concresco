@@ -1141,3 +1141,92 @@ test('controlled self-loops, list_relations filters/pagination, impact depth/sel
     await client.close();
   }
 });
+
+test('bundle relationUpdates patch relation context in place without a parallel edge', async t => {
+  const paths = await temporary(t);
+  const app = createWorkspace(await openStore(paths.directory));
+  const seeded = await app.import(owner, initialRevision, fixture());
+
+  const created = await app.createRelation(owner, seeded.revision,
+    { from: 'product', to: 'architecture', type: 'nipa:consumption' });
+  const countBefore = (await app.snapshot(owner)).state.relations.length;
+  assert.equal((await app.impact(owner, 'product')).affected.some(a => a.itemId === 'architecture'), false);
+
+  // Unknown target, duplicate target, and empty patch are rejected at proposal time.
+  await assert.rejects(app.propose(owner, created.revision, {
+    spaceId: 'economics', title: 'bad target', reason: 'test',
+    bundle: { relationUpdates: [{ relationId: 'no-such-relation', set: { dependency: true } }] }
+  }), { code: 'invalid_bundle' });
+  await assert.rejects(app.propose(owner, created.revision, {
+    spaceId: 'economics', title: 'duplicate target', reason: 'test',
+    bundle: { relationUpdates: [
+      { relationId: created.id, set: { dependency: true } },
+      { relationId: created.id, set: { framework: 'NIPA' } }
+    ] }
+  }), { code: 'invalid_bundle' });
+  await assert.rejects(app.propose(owner, created.revision, {
+    spaceId: 'economics', title: 'empty patch', reason: 'test',
+    bundle: { relationUpdates: [{ relationId: created.id, set: {} }] }
+  }), { code: 'invalid_input' });
+
+  const prop = await app.propose(owner, created.revision, {
+    spaceId: 'economics', title: 'mark existing relation', reason: 'dependency backfill',
+    bundle: { relationUpdates: [{
+      relationId: created.id,
+      base: { dependency: null, dependencyDirection: null },
+      set: { dependency: true, dependencyDirection: 'to-depends-on-from', framework: 'NIPA' }
+    }] }
+  });
+  assert.equal(prop.counts.relationUpdates, 1);
+  const comparison = await app.comparison(owner, prop.id);
+  assert.equal(comparison.relationUpdates[0].relation.type, 'nipa:consumption');
+  assert.deepEqual(comparison.relationUpdates[0].relation.current, {});
+
+  const decided = await app.decide(owner, prop.revision, { proposalId: prop.id, status: 'adopted' });
+  assert.deepEqual(decided.adopted.relationUpdates, [{
+    relationId: created.id,
+    before: {},
+    after: { framework: 'NIPA', dependency: true, dependencyDirection: 'to-depends-on-from' }
+  }]);
+  const snap = await app.snapshot(owner);
+  assert.equal(snap.state.relations.length, countBefore);
+  const marked = snap.state.relations.find(r => r.id === created.id);
+  assert.equal(marked.dependency, true);
+  assert.equal(marked.dependencyDirection, 'to-depends-on-from');
+  const impact = await app.impact(owner, 'product');
+  assert.equal(impact.affected.find(a => a.itemId === 'architecture')?.via, 'nipa:consumption');
+
+  // A stale base (context changed since the proposer saw it) conflicts.
+  await assert.rejects(app.propose(owner, snap.revision, {
+    spaceId: 'economics', title: 'stale base', reason: 'test',
+    bundle: { relationUpdates: [{
+      relationId: created.id,
+      base: { dependency: null },
+      set: { dependencyDirection: 'from-depends-on-to' }
+    }] }
+  }), { code: 'proposal_base_conflict' });
+
+  // Null clears fields; direction cannot outlive the dependency mark.
+  const clear = await app.propose(owner, snap.revision, {
+    spaceId: 'economics', title: 'clear mark', reason: 'test',
+    bundle: { relationUpdates: [{
+      relationId: created.id,
+      base: { dependency: true, dependencyDirection: 'to-depends-on-from' },
+      set: { dependency: null, dependencyDirection: null }
+    }] }
+  });
+  const cleared = await app.decide(owner, clear.revision, { proposalId: clear.id, status: 'adopted' });
+  const after = (await app.snapshot(owner)).state.relations.find(r => r.id === created.id);
+  assert.equal(after.dependency, undefined);
+  assert.equal(after.dependencyDirection, undefined);
+  assert.equal(after.framework, 'NIPA');
+  assert.ok(cleared.adopted.relationUpdates[0].before.dependency);
+
+  // Clearing the context that legitimizes a self-loop is rejected.
+  const loop = await app.createRelation(owner, cleared.revision,
+    { from: 'economy', to: 'economy', type: 'io:intermediate-input', conditions: '产业间中间购买' });
+  await assert.rejects(app.propose(owner, loop.revision, {
+    spaceId: 'economics', title: 'bare the loop', reason: 'test',
+    bundle: { relationUpdates: [{ relationId: loop.id, set: { conditions: null } }] }
+  }), { code: 'invalid_relation' });
+});

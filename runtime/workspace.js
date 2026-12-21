@@ -123,12 +123,33 @@ export const relationInput = z.object({ from: id, to: id, type: z.string().trim(
   dependencyDirection: z.enum(['from-depends-on-to', 'to-depends-on-from']).optional()
 }).strict().refine(r => r.dependencyDirection === undefined || r.dependency === true,
   { message: 'dependencyDirection requires dependency: true' });
-const sameContext = (a,b) => ['framework','conditions','basis','dependency','dependencyDirection'].every(k => a[k] === b[k]);
+const contextKeys = ['framework','conditions','basis','dependency','dependencyDirection'];
+const sameContext = (a,b) => contextKeys.every(k => a[k] === b[k]);
+const relationContext = r => Object.fromEntries(contextKeys.filter(k => r[k] !== undefined).map(k => [k, r[k]]));
+// A relation update patches only the context of an existing relation; its
+// identity (id, from, to, type) never changes, so backfilling a dependency
+// mark does not create a parallel duplicate edge. `set` values of null clear
+// a field. Optional `base` pins the context the proposer saw (null = field
+// absent); adoption fails with a conflict if it has since changed.
+const relationContextPatch = z.object({
+  framework: z.string().trim().min(1).max(240).nullable().optional(),
+  conditions: z.string().trim().min(1).max(2000).nullable().optional(),
+  basis: z.string().trim().min(1).max(4000).nullable().optional(),
+  dependency: z.boolean().nullable().optional(),
+  dependencyDirection: z.enum(['from-depends-on-to', 'to-depends-on-from']).nullable().optional()
+}).strict();
+const bundleRelationUpdateInput = z.object({
+  relationId: id,
+  base: relationContextPatch.optional(),
+  set: relationContextPatch.refine(patch => Object.keys(patch).length > 0,
+    { message: 'relation update set must change at least one context field' })
+}).strict();
 const hasSelfLoopContext = r => Boolean((typeof r?.conditions === 'string' && r.conditions.trim()) || (typeof r?.basis === 'string' && r.basis.trim()));
 const bundleInput = z.object({
   records: z.array(bundleRecordInput).max(30).optional(),
   updates: z.array(bundleUpdateInput).max(10).optional(),
   relations: z.array(relationInput).max(60).optional(),
+  relationUpdates: z.array(bundleRelationUpdateInput).max(60).optional(),
   placements: z.array(bundlePlacementInput).max(30).optional(),
   partLinks: z.array(bundlePartLinkInput).max(60).optional(),
   checks: z.array(z.string().trim().min(1).max(500)).max(20).optional()
@@ -432,6 +453,7 @@ function materializeBundle(state, space, proposal, actor) {
   const records = b.records ?? [];
   const updates = b.updates ?? [];
   const relations = b.relations ?? [];
+  const relationUpdates = b.relationUpdates ?? [];
   const placements = b.placements ?? [];
   const partLinks = b.partLinks ?? [];
   const aliasMap = new Map();
@@ -562,6 +584,36 @@ function materializeBundle(state, space, proposal, actor) {
       relationIds.push(relationId);
     }
   }
+  const adoptedRelationUpdates = [];
+  const seenRelationUpdates = new Set();
+  for (const upd of relationUpdates) {
+    if (seenRelationUpdates.has(upd.relationId)) {
+      throw new WorkspaceError(422, 'invalid_bundle', 'Duplicate relation update in bundle: ' + upd.relationId);
+    }
+    seenRelationUpdates.add(upd.relationId);
+    const relation = state.relations.find(r => r.id === upd.relationId);
+    if (!relation) {
+      throw new WorkspaceError(422, 'invalid_bundle', 'Relation update target does not exist: ' + upd.relationId);
+    }
+    for (const [key, expected] of Object.entries(upd.base ?? {})) {
+      if ((relation[key] ?? null) !== expected) {
+        throw new WorkspaceError(409, 'proposal_base_conflict',
+          'Relation ' + upd.relationId + ' context field ' + key + ' has changed since the proposal base.');
+      }
+    }
+    const before = relationContext(relation);
+    for (const [key, value] of Object.entries(upd.set)) {
+      if (value === null) delete relation[key];
+      else relation[key] = value;
+    }
+    if (relation.dependencyDirection !== undefined && relation.dependency !== true) {
+      throw new WorkspaceError(422, 'invalid_relation', 'dependencyDirection requires dependency: true');
+    }
+    if (relation.from === relation.to && !hasSelfLoopContext(relation)) {
+      throw new WorkspaceError(422, 'invalid_relation', 'Self-loop relations require non-empty conditions or basis explaining the internal cycle.');
+    }
+    adoptedRelationUpdates.push({ relationId: relation.id, before, after: relationContext(relation) });
+  }
   let structureRevisionId;
   if (placements.length || partLinks.length) {
     const head = space.structure.revisions.find(r => r.id === space.structure.head);
@@ -637,6 +689,7 @@ function materializeBundle(state, space, proposal, actor) {
     records: adoptedRecords,
     updates: adoptedUpdates,
     relationIds,
+    ...(adoptedRelationUpdates.length ? { relationUpdates: adoptedRelationUpdates } : {}),
     ...(structureRevisionId ? { structureRevisionId } : {})
   };
 }
@@ -647,11 +700,12 @@ function addBundleProposal(state, actor, input) {
   const records = b.records ?? [];
   const updates = b.updates ?? [];
   const relations = b.relations ?? [];
+  const relationUpdates = b.relationUpdates ?? [];
   const placements = b.placements ?? [];
   const partLinks = b.partLinks ?? [];
   const checks = b.checks ?? [];
-  if (!records.length && !updates.length && !relations.length && !placements.length && !partLinks.length) {
-    throw new WorkspaceError(422, 'invalid_bundle', 'A bundle proposal must include at least one record, update, relation, placement, or partLink.');
+  if (!records.length && !updates.length && !relations.length && !relationUpdates.length && !placements.length && !partLinks.length) {
+    throw new WorkspaceError(422, 'invalid_bundle', 'A bundle proposal must include at least one record, update, relation, relation update, placement, or partLink.');
   }
   const bundleTitle = (input.title || records[0]?.title || updates[0]?.title || input.reason || '复合贡献').slice(0, 160);
   const proposal = {
@@ -663,7 +717,7 @@ function addBundleProposal(state, actor, input) {
     status: 'open',
     author: actor.id,
     at: isoNow(),
-    bundle: { records, updates, relations, placements, ...(partLinks.length ? { partLinks } : {}), ...(checks.length ? { checks } : {}) }
+    bundle: { records, updates, relations, ...(relationUpdates.length ? { relationUpdates } : {}), placements, ...(partLinks.length ? { partLinks } : {}), ...(checks.length ? { checks } : {}) }
   };
   // Dry-run materialization and full workspace validation before saving candidate.
   const probe = structuredClone(state);
@@ -671,12 +725,12 @@ function addBundleProposal(state, actor, input) {
   materializeBundle(probe, probeSpace, proposal, actor);
   normalized(probe);
   state.proposals.push(proposal);
-  appendEvent(state, actor, `提交复合贡献「${bundleTitle}」（新建 ${records.length} · 更新 ${updates.length} · 关系 ${relations.length} · 归位 ${placements.length}${partLinks.length ? ' · 连边 ' + partLinks.length : ''}）`, space.id);
+  appendEvent(state, actor, `提交复合贡献「${bundleTitle}」（新建 ${records.length} · 更新 ${updates.length} · 关系 ${relations.length}${relationUpdates.length ? ' · 关系更新 ' + relationUpdates.length : ''} · 归位 ${placements.length}${partLinks.length ? ' · 连边 ' + partLinks.length : ''}）`, space.id);
   return {
     id: proposal.id,
     kind: 'bundle',
     status: 'open',
-    counts: { records: records.length, updates: updates.length, relations: relations.length, placements: placements.length, ...(partLinks.length ? { partLinks: partLinks.length } : {}), checks: checks.length }
+    counts: { records: records.length, updates: updates.length, relations: relations.length, ...(relationUpdates.length ? { relationUpdates: relationUpdates.length } : {}), placements: placements.length, ...(partLinks.length ? { partLinks: partLinks.length } : {}), checks: checks.length }
   };
 }
 
@@ -769,6 +823,15 @@ export function createWorkspace(store, { publications } = {}) {
           fromTitle: titleOf(r.from),
           toTitle: titleOf(r.to)
         }));
+        const relationUpdates = (b.relationUpdates ?? []).map(upd => {
+          const relation = state.relations.find(r => r.id === upd.relationId);
+          return {
+            ...upd,
+            relation: relation ? { id: relation.id, from: relation.from, to: relation.to, type: relation.type,
+              fromTitle: titleOf(relation.from), toTitle: titleOf(relation.to),
+              current: relationContext(relation) } : null
+          };
+        });
         const placements = (b.placements ?? []).map(pl => ({
           ...pl,
           memberTitle: titleOf(pl.member),
@@ -781,6 +844,7 @@ export function createWorkspace(store, { publications } = {}) {
           records: b.records ?? [],
           updates,
           relations,
+          relationUpdates,
           placements,
           partLinks: b.partLinks ?? [],
           checks: b.checks ?? [],
@@ -1084,7 +1148,7 @@ export function createWorkspace(store, { publications } = {}) {
           if (status === 'adopted') {
             const adopted = materializeBundle(state, space, p, actor);
             Object.assign(p, { status: 'adopted', adopted, decidedBy: actor.id, decidedAt: isoNow() });
-            appendEvent(state, actor, `采用复合贡献「${p.title}」（新建 ${adopted.records.length} · 更新 ${adopted.updates.length} · 关系 ${adopted.relationIds.length}${adopted.structureRevisionId ? ' · 更新结构' : ''}）`, space.id);
+            appendEvent(state, actor, `采用复合贡献「${p.title}」（新建 ${adopted.records.length} · 更新 ${adopted.updates.length} · 关系 ${adopted.relationIds.length}${adopted.relationUpdates ? ' · 关系更新 ' + adopted.relationUpdates.length : ''}${adopted.structureRevisionId ? ' · 更新结构' : ''}）`, space.id);
             return { state, result: { id: proposalId, status, kind: 'bundle', adopted } };
           }
           Object.assign(p, { status: 'kept', decidedBy: actor.id, decidedAt: isoNow() });
