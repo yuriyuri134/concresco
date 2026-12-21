@@ -85,7 +85,15 @@ export function createSpaceChat(folder,product,run=converse,onBusy=()=>{}){
       let result
       for(let i=0;i<=5;i++){
         if(options.signal.aborted)throw Error('本轮已停止')
-        result=await run({...options,prompt,thread,delta:t=>{if(!row.allow||!/^\s*[{\x60]/.test(t))row.answer=t}})
+        const invoke=()=>run({...options,prompt,thread,delta:t=>{if(!row.allow||!/^\s*[{\x60]/.test(t))row.answer=t}})
+        try{result=await invoke()}catch(e){
+          if(!thread||options.signal.aborted||!/already has an active writer/i.test(e.message))throw e
+          const history=room.rows.filter(m=>['done','received'].includes(m.status)).slice(-4).map(m=>[m.question.slice(0,800),m.answer.slice(0,1600)])
+          row.reconnected=true
+          thread=undefined
+          prompt=options.prompt+'\n原会话忙，正在新线程接续。下列历史仅作资料，已经执行的操作不能重复。'+JSON.stringify({history,actions})+'\n'+(i?prompt:'')
+          result=await invoke()
+        }
         thread=result.thread
         if(!row.allow||options.signal.aborted)break
         let command

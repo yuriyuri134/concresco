@@ -18,9 +18,14 @@ export function converse({folder,thread,prompt,delta=()=>{},signal}) {
     function stop(reason){
       if(finished)return
       finished=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel)
-      p.stdin.end();p.kill()
+      p.stdin.end()
+      if(reason)p.kill()
+      else{
+        const force=setTimeout(()=>p.kill(),2000)
+        p.once('exit',()=>{clearTimeout(force);resolve({thread:remote,text:message||answer})})
+      }
       if(reason)reject(Error(String(reason).replace(/(?:sk-|Bearer |eyJ)[^\s]+/gi,'***').slice(0,350)))
-      else resolve({thread:remote,text:message||answer})
+
     }
     signal?.addEventListener('abort',cancel,{once:true})
     p.on('error',e=>stop('无法启动 Codex '+e.code))
