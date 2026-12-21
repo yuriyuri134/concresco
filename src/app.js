@@ -1579,3 +1579,30 @@ if(workspace.enabled){
   }
  },4000);
 }else void save();
+
+
+// The panel lives outside the re-rendered reading surface. No page text leaves on navigation.
+if(workspace.enabled&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)){
+  import('./space-panel.js').then(({mountSpaceChat})=>mountSpaceChat({
+    css:'/src/space-panel.css',request:b=>workspace.spaceChat(b),
+    context(){
+      const q=new URLSearchParams(location.hash.slice(1))
+      const s=space(q.get('read'))||space(current)
+      const id=detailOpen&&selected||q.get('chart')||q.get('focus')||q.get('record')
+      const v=id&&(detailOpen&&selected===id&&version(id,selectedVersion)||currentV(id,s))
+      const label=s?.name||'主空间'
+      const title=v?.title||$('main')?.querySelector('h1,h2')?.textContent||''
+      const source=[label,title,q.get('year'),v?.id].filter(Boolean).join(' · ')
+      const pick=window.getSelection()
+      const evidence=[pick?.anchorNode&&($('main').contains(pick.anchorNode)||$('detail').contains(pick.anchorNode))?pick.toString().slice(0,2200):'',v?.body,v?.payload&&JSON.stringify(v.payload),$('main')?.innerText].filter(Boolean).join('\n').slice(0,14000)
+      return {scope:s?.id||'',label,source,evidence}
+    },
+    draft(row){
+      if($('dialog').open)return
+      newItem()
+      $('f-title').value=row.question.slice(0,150)
+      $('f-body').value=row.answer+'\n\n来自空间对话 · '+row.source
+      if([...$('f-kind').options].some(o=>o.value==='research'))$('f-kind').value='research'
+    }
+  })).catch(e=>console.warn('空间对话未加载',e.message))
+}

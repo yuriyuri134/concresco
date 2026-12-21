@@ -10,12 +10,15 @@ import { allScopes, authenticate, runtimePaths } from './access.js';
 import { createMcpServer } from './mcp.js';
 import { githubPublications } from './publication.js';
 import { openStore, WorkspaceError } from './store.js';
+import { createSpaceChat } from './space-chat.mjs';
 import { createAgentBridge } from './agent.js';
 import { createWorkspace } from './workspace.js';
 
 const maxBody = 16 * 1024 * 1024;
 const browserSessionCookie = 'concresco_local_session';
 const assets = new Map([
+  ['/src/space-panel.css', ['src/space-panel.css','text/css; charset=utf-8']],
+  ['/src/space-panel.js', ['src/space-panel.js','text/javascript; charset=utf-8']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/studio.html', ['studio.html', 'text/html; charset=utf-8']],
   ['/src/style.css', ['src/style.css', 'text/css; charset=utf-8']],
@@ -151,6 +154,7 @@ export async function startServer({
   const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
   const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
   const routeAgent = createAgentBridge(directory, agent);
+  const chat = createSpaceChat(directory+'.space-dialogues','Concresco');
   const identity = new AsyncLocalStorage();
   const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
   const server = createServer(async (request, response) => {
@@ -193,7 +197,8 @@ export async function startServer({
               throw new WorkspaceError(403, 'local_only', '仅本机浏览器会话可以使用此通道。');
             }
             const body = request.method === 'POST' ? await readJson(request) : undefined;
-            json(response, 200, await routeAgent(workspace, actor, path, request.method, body));
+            if(path==='/agent/space-chat' && request.method==='POST') json(response,200,chat(body));
+            else json(response, 200, await routeAgent(workspace, actor, path, request.method, body));
           } else {
             json(response, 200, await api(workspace, actor, request, url));
           }

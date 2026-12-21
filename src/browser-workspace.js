@@ -97,5 +97,6 @@
     await request('/migration/import', { revision, data });
     return app.read();
   };
+  app.spaceChat = body => request('/agent/space-chat',body);
   globalThis.ConcrescoBrowser = app;
 })();
