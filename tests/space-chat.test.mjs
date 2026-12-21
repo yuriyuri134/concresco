@@ -57,3 +57,51 @@ test('space tools execute once per authorized message, persist notes and return 
    assert.equal(chat({op:'list',target:'main'}).rows[1].id,'dsh-superagent:'+row.outbound)
  }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+import {createHash} from 'node:crypto'
+import {readDevelopmentSource} from '../runtime/dev-reader.mjs'
+import {researchHost} from '../runtime/research-host.mjs'
+import {createWorkspace} from '../runtime/workspace.js'
+import {openStore} from '../runtime/store.js'
+test('retry and resume interrupted UTF-16 pages, reject changed version and corrupt page',async()=>{
+ const sha=s=>createHash('sha256').update(s).digest('hex')
+ const first='美国经济 🌏',second='产业变化',full=first+second
+ let interrupted=false,checkpoint
+ const call=async({arguments:{offset}})=>{
+   if(offset&&!interrupted){interrupted=true;throw Error('Connection timed out')}
+   const text=offset?second:first
+   return {structuredContent:{text,offset,sha256:sha(full),pageSha256:sha(text),total:full.length,next:offset?null:first.length}}
+ }
+ const path='runtime/space-core.mjs'
+ assert.equal((await readDevelopmentSource(call,path,{save:c=>{checkpoint=c}})).text,full)
+ assert.equal((await readDevelopmentSource(call,path,{checkpoint})).text,full)
+ await assert.rejects(readDevelopmentSource(call,path,{checkpoint:{...checkpoint,sha256:sha(second)}}),/source_changed/)
+ await assert.rejects(readDevelopmentSource(async r=>{const a=await call(r);a.structuredContent.text='bad';return a},path),/invalid_page/)
+})
+test('native workspace research scopes, conflict checks, record, link and proposal',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'cc-research-'))
+ try{
+  const w=createWorkspace(await openStore(dir)),actor={id:'owner',scopes:['read','write','propose']}
+  const {revision}=await w.snapshot(actor)
+  const {id}=await w.createSpace(actor,revision,{name:'案例',description:'测试'})
+  const run=access=>{
+    const host=researchHost(w)({scope:id,access})
+    return x=>host.execute(x,new AbortController().signal)
+  }
+  const read=run('read'),write=run('write'),stale=run('write')
+  const create={op:'create',kind:'research',title:'研究记录',body:'观察'}
+  await read({op:'search'});await stale({op:'search'})
+  await assert.rejects(read(create),/只读/)
+  await assert.rejects(write(create),/尚未读取/)
+  await write({op:'search'})
+  const a=await write(create)
+  await assert.rejects(stale({...create,title:'过期'}),/版本/)
+  const b=await write({...create,title:'后续',source:a.id})
+  assert.equal((await write({op:'read',id:b.id})).body,'观察')
+  await write({op:'link',id:b.id,to:a.id,type:'依据'})
+  assert((await write({op:'relations',id:b.id})).total)
+  await write({op:'propose',id:b.id,body:'新观察',reason:'修订'})
+  assert.equal((await read({op:'read',id:b.id})).body,'观察')
+  assert.equal((await read({op:'proposals'})).total,1)
+ }finally{rmSync(dir,{recursive:true,force:true})}
+})

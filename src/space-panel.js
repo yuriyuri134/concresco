@@ -4,7 +4,7 @@ export function mountSpaceChat({context,request,draft,css}){
   style.rel='stylesheet';style.href=css;document.head.append(style)
   const panel=document.createElement('div')
   panel.id='space-chat-panel'
-  panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" aria-live="polite"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label> <label title="仅本轮，允许查找、计算、创建分支、保存空间笔记和准备草稿"><input type="checkbox" id="sc-allow">允许空间操作</label><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
+  panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" aria-live="polite"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label> <label title="仅本轮，允许查找、计算、创建分支、保存空间笔记和准备草稿"><input type="checkbox" id="sc-allow">允许空间操作</label><select id="sc-access" aria-label="研究库权限" style="max-width:100%;font-size:12px" disabled><option value="">仅对话与笔记</option><option value="read">读取当前空间</option><option value="write">读写当前空间</option><option value="global">读写整个研究库</option></select><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
   document.body.append(panel)
   const el=s=>panel.querySelector('#sc-'+s), log=el('log'),input=el('input'),status=el('status'),select=el('target')
   let target='here',previous='',seq=0,last='',reply=null,open=false,posting=false,timer,shown,seenScope=''
@@ -25,7 +25,7 @@ export function mountSpaceChat({context,request,draft,css}){
   const make=(tag,text,parent)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n}
   const action=(parent,label,fn)=>{const b=make('button',label,parent);b.onclick=fn}
   function switchTo(next){
-    el('allow').checked=false;status.textContent='';el('attach').checked=next==='here'||next==='main'
+    resetAccess();status.textContent='';el('attach').checked=next==='here'||next==='main'
     drafts.set(previous,input.value);target=next;previous='';last='';reply=null;el('quote').hidden=true;refresh()
   }
   function quote(row,to,origin){
@@ -80,9 +80,13 @@ export function mountSpaceChat({context,request,draft,css}){
       make('div',row.question,a).className='sc-q'
       for(const step of row.actions||[]){
         const d=make('details','',a)
-        const title=({note:'保存笔记',find:'查找',compare:'比较',branch:'子空间',draft:'草稿'})[step.name]||'操作'
-        make('summary',(step.status==='done'?'✓ ':'× ')+title+' · '+step.result.slice(0,48),d)
-        make('p',step.value,d);make('p',step.result,d)
+        const title=({research:(step.saved?'已写入 · ':'研究库 · ')+step.op,note:'保存笔记',find:'查找',compare:'比较',branch:'子空间',draft:'草稿'})[step.name]||'操作'
+        make('summary',(step.status==='done'?'✓ ':step.status==='running'?'… ':'× ')+title+' · '+step.result.slice(0,48),d)
+        for(const raw of [step.value,step.result]){
+          let body=raw;try{body=JSON.stringify(JSON.parse(raw),null,2)}catch{}
+          const p=make('pre',body,d);p.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font:12px/1.6 monospace'
+        }
+        if(step.record)action(d,'复制记录编号',async()=>{try{await navigator.clipboard.writeText(step.record);status.textContent='已复制记录编号'}catch{status.textContent=step.record}})
         if(step.target)action(d,'进入分支',()=>switchTo(step.target))
         if(step.name==='draft'&&draft)action(d,'填入本页草稿',()=>{status.textContent=draft({...row,answer:step.value})||''})
       }
@@ -110,6 +114,7 @@ export function mountSpaceChat({context,request,draft,css}){
     clearTimeout(timer)
     if(!open)return
     const ctx=context(),ticket=++seq
+    if(previous&&seenScope!==ctx.scope)resetAccess()
     if(previous&&target!=='here'&&seenScope!==ctx.scope){
       el('attach').checked=false
       status.textContent='页面已切换，对话仍固定在原空间。新材料未附上。'
@@ -140,6 +145,8 @@ export function mountSpaceChat({context,request,draft,css}){
   el('follow').onclick=()=>switchTo('here')
   el('attach').onchange=refresh
   select.onchange=()=>switchTo(select.value)
+  const resetAccess=()=>{el('allow').checked=false;el('access').disabled=true;el('access').value=''}
+  el('allow').onchange=()=>{el('access').disabled=!el('allow').checked;if(!el('allow').checked)resetAccess()}
   let pending
   async function send(delegate=false){
     const question=input.value.trim()
@@ -149,11 +156,11 @@ export function mountSpaceChat({context,request,draft,css}){
     posting=true;status.textContent='正在提交…';input.disabled=true
     const slot=previous
     try{
-      const signature=JSON.stringify([slot,dest,question,delegate,reply?.id,ctx.scope,el('allow').checked])
+      const signature=JSON.stringify([slot,dest,question,delegate,reply?.id,ctx.scope,el('allow').checked,el('access').value])
       if(pending?.signature!==signature)pending={signature,id:crypto.randomUUID()}
-      const data=await request({op:'send',target:dest,requestId:pending.id,allow:el('allow').checked,question,scope:ctx.scope,label:ctx.label,source:el('attach').checked?ctx.source:'未附页面',evidence:el('attach').checked?ctx.evidence:'',delegate,origin:delegate?'main':reply?.origin,quote:reply?.id})
+      const data=await request({op:'send',target:dest,requestId:pending.id,allow:el('allow').checked,access:el('access').value,question,scope:ctx.scope,label:ctx.label,source:el('attach').checked?ctx.source:'未附页面',evidence:el('attach').checked?ctx.evidence:'',delegate,origin:delegate?'main':reply?.origin,quote:reply?.id})
       if(data.error)throw Error(data.error)
-      pending=null;el('allow').checked=false;drafts.delete(slot)
+      pending=null;resetAccess();drafts.delete(slot)
       if(previous===slot){input.value='';reply=null;el('quote').hidden=true;last=''}
       status.textContent=delegate?'已委派，结果会自动回到主空间。':''
     }catch(e){status.textContent=e.message}

@@ -10,6 +10,7 @@ import { allScopes, authenticate, runtimePaths } from './access.js';
 import { createMcpServer } from './mcp.js';
 import { githubPublications } from './publication.js';
 import { openStore, WorkspaceError } from './store.js';
+import { researchHost } from './research-host.mjs';
 import { createSpaceChat } from './space-chat.mjs';
 import { createAgentBridge } from './agent.js';
 import { createWorkspace } from './workspace.js';
@@ -154,7 +155,7 @@ export async function startServer({
   const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
   const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
   const routeAgent = createAgentBridge(directory, agent);
-  const chat = createSpaceChat(directory+'.space-dialogues','Concresco');
+  const chat = createSpaceChat(directory+'.space-dialogues','Concresco',undefined,undefined,researchHost(workspace));
   const identity = new AsyncLocalStorage();
   const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
   const server = createServer(async (request, response) => {
