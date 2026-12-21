@@ -9,7 +9,7 @@ import '../src/domain.js';
 import { groups, initialRevision, WorkspaceError } from './store.js';
 import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
 
-const { validate, kinds, initialStructure } = globalThis.ConcrescoDomain;
+const { validate, kinds, initialStructure, checkParts } = globalThis.ConcrescoDomain;
 const { computeTable } = globalThis.ConcrescoTables;
 const { evaluateModelPayload, impactAnalysis, collectBridges } = globalThis.ConcrescoModels;
 const isoNow = () => new Date().toISOString();
@@ -106,6 +106,10 @@ const bundlePlacementInput = z.object({
   member: id,
   entry: z.boolean().optional()
 }).strict();
+const bundlePartLinkInput = z.object({
+  parentPartId: z.string().trim().min(1).max(120),
+  childPartId: z.string().trim().min(1).max(120)
+}).strict().refine(l => l.parentPartId !== l.childPartId, { message: 'parentPartId and childPartId must differ.' });
 export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50),
   framework: z.string().trim().min(1).max(240).optional(),
   conditions: z.string().trim().min(1).max(2000).optional(),
@@ -120,11 +124,13 @@ export const relationInput = z.object({ from: id, to: id, type: z.string().trim(
 }).strict().refine(r => r.dependencyDirection === undefined || r.dependency === true,
   { message: 'dependencyDirection requires dependency: true' });
 const sameContext = (a,b) => ['framework','conditions','basis','dependency','dependencyDirection'].every(k => a[k] === b[k]);
+const hasSelfLoopContext = r => Boolean((typeof r?.conditions === 'string' && r.conditions.trim()) || (typeof r?.basis === 'string' && r.basis.trim()));
 const bundleInput = z.object({
   records: z.array(bundleRecordInput).max(30).optional(),
   updates: z.array(bundleUpdateInput).max(10).optional(),
   relations: z.array(relationInput).max(60).optional(),
   placements: z.array(bundlePlacementInput).max(30).optional(),
+  partLinks: z.array(bundlePartLinkInput).max(60).optional(),
   checks: z.array(z.string().trim().min(1).max(500)).max(20).optional()
 }).strict();
 
@@ -427,6 +433,7 @@ function materializeBundle(state, space, proposal, actor) {
   const updates = b.updates ?? [];
   const relations = b.relations ?? [];
   const placements = b.placements ?? [];
+  const partLinks = b.partLinks ?? [];
   const aliasMap = new Map();
   const usedAliases = new Set();
   for (const rec of records) {
@@ -543,7 +550,9 @@ function materializeBundle(state, space, proposal, actor) {
     const to = resolveItemId(rel.to);
     find(state.items, from);
     find(state.items, to);
-    if (from === to) throw new WorkspaceError(422, 'invalid_relation', 'A relation must connect two distinct records.');
+    if (from === to && !hasSelfLoopContext(rel)) {
+      throw new WorkspaceError(422, 'invalid_relation', 'Self-loop relations require non-empty conditions or basis explaining the internal cycle.');
+    }
     const existing = state.relations.find(r => r.from === from && r.to === to && r.type === rel.type && sameContext(r,rel));
     if (existing) {
       relationIds.push(existing.id);
@@ -554,7 +563,7 @@ function materializeBundle(state, space, proposal, actor) {
     }
   }
   let structureRevisionId;
-  if (placements.length) {
+  if (placements.length || partLinks.length) {
     const head = space.structure.revisions.find(r => r.id === space.structure.head);
     const parts = structuredClone(head.parts);
     let changed = false;
@@ -582,7 +591,29 @@ function materializeBundle(state, space, proposal, actor) {
         changed = true;
       }
     }
+    for (const lk of partLinks) {
+      const parentPart = parts.find(pt => pt.id === lk.parentPartId);
+      const childPart = parts.find(pt => pt.id === lk.childPartId);
+      if (!parentPart) {
+        throw new WorkspaceError(422, 'invalid_bundle', 'Unknown parentPartId in partLinks: ' + lk.parentPartId);
+      }
+      if (!childPart) {
+        throw new WorkspaceError(422, 'invalid_bundle', 'Unknown childPartId in partLinks: ' + lk.childPartId);
+      }
+      if (lk.parentPartId === lk.childPartId) {
+        throw new WorkspaceError(422, 'invalid_bundle', 'partLinks cannot link a part to itself: ' + lk.parentPartId);
+      }
+      if (!parentPart.children.includes(lk.childPartId)) {
+        parentPart.children.push(lk.childPartId);
+        changed = true;
+      }
+    }
     if (changed) {
+      try {
+        checkParts(parts, new Set(space.refs.map(r => r.itemId)));
+      } catch (error) {
+        throw new WorkspaceError(422, 'invalid_bundle', error.message);
+      }
       structureRevisionId = randomUUID();
       const decidedAt = isoNow();
       space.structure.revisions.push({
@@ -617,9 +648,10 @@ function addBundleProposal(state, actor, input) {
   const updates = b.updates ?? [];
   const relations = b.relations ?? [];
   const placements = b.placements ?? [];
+  const partLinks = b.partLinks ?? [];
   const checks = b.checks ?? [];
-  if (!records.length && !updates.length && !relations.length && !placements.length) {
-    throw new WorkspaceError(422, 'invalid_bundle', 'A bundle proposal must include at least one record, update, relation, or placement.');
+  if (!records.length && !updates.length && !relations.length && !placements.length && !partLinks.length) {
+    throw new WorkspaceError(422, 'invalid_bundle', 'A bundle proposal must include at least one record, update, relation, placement, or partLink.');
   }
   const bundleTitle = (input.title || records[0]?.title || updates[0]?.title || input.reason || '复合贡献').slice(0, 160);
   const proposal = {
@@ -631,7 +663,7 @@ function addBundleProposal(state, actor, input) {
     status: 'open',
     author: actor.id,
     at: isoNow(),
-    bundle: { records, updates, relations, placements, ...(checks.length ? { checks } : {}) }
+    bundle: { records, updates, relations, placements, ...(partLinks.length ? { partLinks } : {}), ...(checks.length ? { checks } : {}) }
   };
   // Dry-run materialization and full workspace validation before saving candidate.
   const probe = structuredClone(state);
@@ -639,12 +671,12 @@ function addBundleProposal(state, actor, input) {
   materializeBundle(probe, probeSpace, proposal, actor);
   normalized(probe);
   state.proposals.push(proposal);
-  appendEvent(state, actor, `提交复合贡献「${bundleTitle}」（新建 ${records.length} · 更新 ${updates.length} · 关系 ${relations.length} · 归位 ${placements.length}）`, space.id);
+  appendEvent(state, actor, `提交复合贡献「${bundleTitle}」（新建 ${records.length} · 更新 ${updates.length} · 关系 ${relations.length} · 归位 ${placements.length}${partLinks.length ? ' · 连边 ' + partLinks.length : ''}）`, space.id);
   return {
     id: proposal.id,
     kind: 'bundle',
     status: 'open',
-    counts: { records: records.length, updates: updates.length, relations: relations.length, placements: placements.length, checks: checks.length }
+    counts: { records: records.length, updates: updates.length, relations: relations.length, placements: placements.length, ...(partLinks.length ? { partLinks: partLinks.length } : {}), checks: checks.length }
   };
 }
 
@@ -750,6 +782,7 @@ export function createWorkspace(store, { publications } = {}) {
           updates,
           relations,
           placements,
+          partLinks: b.partLinks ?? [],
           checks: b.checks ?? [],
           adopted: proposal.adopted ?? null
         };
@@ -876,7 +909,9 @@ export function createWorkspace(store, { publications } = {}) {
         const { from, to, type, ...context } = parse(relationInput, data);
         find(state.items, from);
         find(state.items, to);
-        if (from === to) throw new WorkspaceError(422, 'invalid_relation', 'A relation must connect two distinct records.');
+        if (from === to && !hasSelfLoopContext(context)) {
+          throw new WorkspaceError(422, 'invalid_relation', 'Self-loop relations require non-empty conditions or basis explaining the internal cycle.');
+        }
         const existing = state.relations.find(r => r.from === from && r.to === to && r.type === type && sameContext(r,context));
         if (existing) return { state, skip: true, result: { id: existing.id, from, to, type, ...context } };
         const relationId = randomUUID();

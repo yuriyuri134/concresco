@@ -123,8 +123,9 @@ export function createMcpServer(app, profile='full') {
           fields: {
             records: '0..30 new atomic records ({ ref?, kind, title, body, payload?, composition? })',
             updates: '0..10 version updates to existing adopted records ({ itemId, base, title, body, payload?, composition?, journey?, citations? })',
-            relations: '0..60 explicit relations ({ from, to, type, framework?, conditions?, basis?, dependency?, dependencyDirection? }); dependency:true makes the relation a dependency edge for impact analysis whatever its framework type (default: from depends on to; dependencyDirection "to-depends-on-from" when the type arrow runs opposite, e.g. a consumption flow); endpoints may reference existing item IDs or local record ref (bare or ref:<alias>)',
+            relations: '0..60 explicit relations ({ from, to, type, framework?, conditions?, basis?, dependency?, dependencyDirection? }); self-loops (from===to) allowed only with non-empty conditions or basis; dependency:true makes the relation a dependency edge for impact analysis whatever its framework type (default: from depends on to; dependencyDirection "to-depends-on-from" when the type arrow runs opposite, e.g. a consumption flow); endpoints may reference existing item IDs or local record ref (bare or ref:<alias>)',
             placements: '0..30 structure placements ({ partId, partName?, partNote?, member, entry? }); creates new part when partName is supplied',
+            partLinks: '0..60 directed acyclic structure navigation edges ({ parentPartId, childPartId }); deduplicates and rejects cycles',
             checks: '0..20 pre-registered cold-entry acceptance questions'
           }
         },
@@ -247,11 +248,49 @@ export function createMcpServer(app, profile='full') {
     { id }, true, ({ id }) => readRecord(id));
   tool('concresco_read_space', 'Read a space, its references, structure history, and proposals.',
     { id }, true, ({ id }) => readSpace(id));
-  tool('concresco_list_relations', 'List explicit relations in the workspace, optionally filtered by record ID.',
-    { itemId: id.optional() }, true, async ({ itemId }) => {
+  tool('concresco_list_relations', 'List explicit relations with deterministic ID ordering, optional filters (itemId, spaceId where both endpoints are in the space refs, exact framework, typePrefix), and explicit pagination metadata (total, returned, offset, limit, truncated, nextOffset).',
+    {
+      itemId: id.optional(),
+      spaceId: id.optional(),
+      framework: z.string().trim().min(1).max(240).optional(),
+      typePrefix: z.string().min(1).max(50).optional(),
+      limit: z.number().int().min(1).max(500).optional(),
+      offset: z.number().int().min(0).optional()
+    }, true, async ({ itemId, spaceId, framework, typePrefix, limit = 200, offset = 0 }) => {
       const { revision, state } = await app.snapshot();
-      const relations = itemId ? state.relations.filter(r => r.from === itemId || r.to === itemId) : state.relations;
-      return { revision, total: relations.length, relations: relations.slice(0, 200) };
+      let spaceRefs = null;
+      if (spaceId !== undefined) {
+        const space = state.spaces.find(s => s.id === spaceId);
+        if (!space) throw new WorkspaceError(404, 'not_found', 'Space not found.');
+        spaceRefs = new Set(space.refs.map(r => r.itemId));
+      }
+      const filtered = state.relations
+        .filter(r => {
+          if (itemId !== undefined && r.from !== itemId && r.to !== itemId) return false;
+          if (spaceRefs && (!spaceRefs.has(r.from) || !spaceRefs.has(r.to))) return false;
+          if (framework !== undefined && r.framework !== framework) return false;
+          if (typePrefix !== undefined && !String(r.type || '').startsWith(typePrefix)) return false;
+          return true;
+        })
+        .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+      const page = filtered.slice(offset, offset + limit);
+      const truncated = offset + page.length < filtered.length;
+      return {
+        revision,
+        total: filtered.length,
+        returned: page.length,
+        offset,
+        limit,
+        truncated,
+        nextOffset: truncated ? offset + page.length : null,
+        filters: {
+          spaceId: spaceId ?? null,
+          itemId: itemId ?? null,
+          framework: framework ?? null,
+          typePrefix: typePrefix ?? null
+        },
+        relations: page
+      };
     });
   tool('concresco_list_responses', 'Find replies to a record or exact version. Read a returned record to see its full text.',
     { itemId: id, versionId: id.optional(), offset: z.number().int().nonnegative().optional() }, true,
@@ -270,7 +309,7 @@ export function createMcpServer(app, profile='full') {
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
     revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
-  tool('concresco_propose', 'Propose either a single-record candidate (itemId, base, title, body, optional payload/composition/journey/citations) OR an atomic bundle candidate (bundle: { records?, updates?, relations?, placements?, checks? }) without adopting it. In bundle mode, new records can declare a local ref alias referenced by relations, placements, composition, or payload refs (bare alias or "ref:<alias>"). Numeric table cells accept null for explicit missing values plus optional table.meta ({ source, edition, coverage, missingNotes, nonAdditive, units }).',
+  tool('concresco_propose', 'Propose either a single-record candidate (itemId, base, title, body, optional payload/composition/epistemic/journey/citations) OR an atomic bundle candidate (bundle: { records?, updates?, relations?, placements?, partLinks?, checks? }) without adopting it. In bundle mode, new records can declare a local ref alias referenced by relations, placements, composition, or payload refs (bare alias or "ref:<alias>"). Self-loop relations (from===to) require non-empty conditions or basis. partLinks adds acyclic parent->child navigation edges between parts. Numeric table cells accept null for explicit missing values plus optional table.meta ({ source, edition, coverage, missingNotes, nonAdditive, units }).',
     proposalInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.propose(revision, data));
   tool('concresco_create_space', 'Create an independent space with initial structure.',
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));

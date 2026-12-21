@@ -83,10 +83,10 @@ function validateBundleProposal(p, x, it, ver, si) {
   if(p.status!=='open'&&(!strings(p.decidedAt,p.decidedBy)))throw Error('复合贡献决定信息无效。');
   const b=p.bundle;
   if(!b||typeof b!=='object'||Array.isArray(b))throw Error('复合贡献缺少 bundle 内容。');
-  const records=b.records??[],updates=b.updates??[],relations=b.relations??[],placements=b.placements??[],checks=b.checks??[];
-  if(!Array.isArray(records)||!Array.isArray(updates)||!Array.isArray(relations)||!Array.isArray(placements)||!Array.isArray(checks))throw Error('复合贡献字段须为数组。');
-  if(records.length>30||updates.length>10||relations.length>60||placements.length>30||checks.length>20)throw Error('复合贡献超出数量上限。');
-  if(!records.length&&!updates.length&&!relations.length&&!placements.length)throw Error('复合贡献至少包含一项新建记录、更新、关系或结构归位。');
+  const records=b.records??[],updates=b.updates??[],relations=b.relations??[],placements=b.placements??[],partLinks=b.partLinks??[],checks=b.checks??[];
+  if(!Array.isArray(records)||!Array.isArray(updates)||!Array.isArray(relations)||!Array.isArray(placements)||!Array.isArray(partLinks)||!Array.isArray(checks))throw Error('复合贡献字段须为数组。');
+  if(records.length>30||updates.length>10||relations.length>60||placements.length>30||partLinks.length>60||checks.length>20)throw Error('复合贡献超出数量上限。');
+  if(!records.length&&!updates.length&&!relations.length&&!placements.length&&!partLinks.length)throw Error('复合贡献至少包含一项新建记录、更新、关系、结构归位或分区连边。');
   const refs=new Set();
   for(const r of records){
     if(!r||typeof r!=='object'||!Object.hasOwn(kinds,r.kind)||!strings(r.title,r.body)||!r.title.trim()||r.title.length>160||r.body.length>50000)throw Error('复合贡献的新建记录无效。');
@@ -113,13 +113,17 @@ function validateBundleProposal(p, x, it, ver, si) {
   for(const rel of relations){
     validateContext(rel);
     if(!rel||typeof rel!=='object'||!strings(rel.from,rel.to,rel.type)||!rel.type.trim()||rel.type.length>50)throw Error('复合贡献的关系格式无效。');
-    if(!hasRef(rel.from)||!hasRef(rel.to)||rel.from===rel.to)throw Error('复合贡献的关系端点无效或指向自身。');
+    if(!hasRef(rel.from)||!hasRef(rel.to))throw Error('复合贡献的关系端点无效。');
+    if(rel.from===rel.to&&!hasSelfLoopContext(rel))throw Error('自环关系需提供非空的 conditions 或 basis 说明内部循环机制。');
   }
   for(const pl of placements){
     if(!pl||typeof pl!=='object'||!strings(pl.partId,pl.member)||!pl.partId.trim()||pl.partId.length>120||!hasRef(pl.member))throw Error('复合贡献的结构归位无效。');
     if(pl.partName!==undefined&&(typeof pl.partName!=='string'||pl.partName.length>120))throw Error('复合贡献的部分名称无效。');
     if(pl.partNote!==undefined&&(typeof pl.partNote!=='string'||pl.partNote.length>5000))throw Error('复合贡献的部分说明无效。');
     if(pl.entry!==undefined&&typeof pl.entry!=='boolean')throw Error('复合贡献的 entry 须为布尔值。');
+  }
+  for(const lk of partLinks){
+    if(!lk||typeof lk!=='object'||!strings(lk.parentPartId,lk.childPartId)||!lk.parentPartId.trim()||!lk.childPartId.trim()||lk.parentPartId.length>120||lk.childPartId.length>120||lk.parentPartId===lk.childPartId)throw Error('复合贡献的分区连边无效或指向自身。');
   }
   for(const c of checks){
     if(typeof c!=='string'||!c.trim()||c.length>500)throw Error('复合贡献的冷入口验收问题无效。');
@@ -165,7 +169,7 @@ function validate(x){
         !text.startsWith(a.quote,a.start))throw Error('回应引文与目标版本的原文不一致。');
    }
  }
- for(const r of x.relations){validateContext(r);if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
+ for(const r of x.relations){validateContext(r);if(!strings(r.id,r.type)||!it(r.from)||!it(r.to))throw Error('关系引用无效。');if(r.from===r.to&&!hasSelfLoopContext(r))throw Error('自环关系需提供非空的 conditions 或 basis 说明内部循环机制。')}
  for(const p of x.proposals){if(p.kind==='bundle'){validateBundleProposal(p,x,it,ver,si);continue;}if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
  for(const p of x.proposals){
    if(p.kind==='bundle'||p.citations===undefined)continue;
@@ -323,6 +327,9 @@ function reviewIndex(state,space){
 
 globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
 })();
+function hasSelfLoopContext(r){
+ return Boolean((typeof r?.conditions==='string'&&r.conditions.trim())||(typeof r?.basis==='string'&&r.basis.trim()));
+}
 function validateContext(r){
  for(const [key,max] of [['framework',240],['conditions',2000],['basis',4000]]){
   if(r?.[key]!==undefined && (typeof r[key]!=='string'||!r[key].trim()||r[key].length>max))throw Error('Invalid relation '+key);

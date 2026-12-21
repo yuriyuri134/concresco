@@ -987,9 +987,19 @@
 
   function impactAnalysis(state, rootItemId) {
     const visited = new Set([rootItemId]);
-    const queue = [rootItemId];
+    const queue = [{ id: rootItemId, depth: 0 }];
     const affected = [];
     const staleRuns = [];
+    const selfLoops = (state.relations || [])
+      .filter(r => r.from === rootItemId && r.to === rootItemId)
+      .map(r => ({
+        id: r.id,
+        type: r.type,
+        ...(r.framework !== undefined ? { framework: r.framework } : {}),
+        ...(r.conditions !== undefined ? { conditions: r.conditions } : {}),
+        ...(r.basis !== undefined ? { basis: r.basis } : {}),
+        ...(r.dependency !== undefined ? { dependency: r.dependency } : {})
+      }));
 
     const incoming = new Map();
     const push = (target, itemId, via, dependency = false) => {
@@ -1037,7 +1047,7 @@
     }
 
     while (queue.length) {
-      const src = queue.shift();
+      const { id: src, depth } = queue.shift();
       for (const edge of incoming.get(src) || []) {
         if (visited.has(edge.itemId)) continue;
         visited.add(edge.itemId);
@@ -1052,6 +1062,7 @@
           via: edge.via,
           ...(edge.dependency ? { dependency: true } : {}),
           fromItemId: src,
+          depth: depth + 1,
           payloadType: latest.payload?.type || null
         };
         if (latest.payload?.type === 'run') {
@@ -1061,11 +1072,11 @@
           if (fresh.stale) staleRuns.push(entry);
         }
         affected.push(entry);
-        queue.push(edge.itemId);
+        queue.push({ id: edge.itemId, depth: depth + 1 });
       }
     }
 
-    return { affected, staleRuns };
+    return { affected, staleRuns, ...(selfLoops.length ? { selfLoops } : {}) };
   }
 
   function placements(state) {

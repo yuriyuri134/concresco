@@ -1049,3 +1049,95 @@ test('dependency-marked bundle relations materialize, drive impact analysis, and
   assert.notEqual(unmarked.id, marked.id);
   assert.equal((await app.snapshot(owner)).state.relations.length, before + 1);
 });
+
+test('controlled self-loops, list_relations filters/pagination, impact depth/selfLoops, and bundle partLinks work end-to-end', async t => {
+  const paths = await temporary(t);
+  const app = createWorkspace(await openStore(paths.directory));
+  const seeded = await app.import(owner, initialRevision, fixture());
+
+  // 1. Self-loop without conditions or basis is rejected on both createRelation and bundle propose.
+  await assert.rejects(
+    app.createRelation(owner, seeded.revision, { from: 'economy', to: 'economy', type: 'io:intermediate-input' }),
+    { code: 'invalid_relation' });
+  await assert.rejects(
+    app.propose(owner, seeded.revision, {
+      spaceId: 'economics', title: 'bare self loop', reason: 'should fail',
+      bundle: { relations: [{ from: 'economy', to: 'economy', type: 'io:intermediate-input', framework: 'io' }] }
+    }),
+    { code: 'invalid_relation' });
+
+  // 2. Controlled self-loop with conditions/basis + framework succeeds and round-trips context fields.
+  const selfProp = await app.propose(owner, seeded.revision, {
+    spaceId: 'economics', title: 'io self loop', reason: 'intermediate input cycle',
+    bundle: {
+      relations: [{
+        from: 'economy', to: 'economy', type: 'io:intermediate-input',
+        framework: 'io', conditions: '产业间中间购买', basis: 'BEA 投入产出表主对角线'
+      }]
+    }
+  });
+  const selfDecided = await app.decide(owner, selfProp.revision, { proposalId: selfProp.id, status: 'adopted' });
+  const impact = await app.impact(owner, 'economy');
+  assert.equal(impact.selfLoops.length, 1);
+  assert.equal(impact.selfLoops[0].framework, 'io');
+  assert.equal(impact.selfLoops[0].conditions, '产业间中间购买');
+  assert.equal(impact.selfLoops[0].basis, 'BEA 投入产出表主对角线');
+  assert.equal(impact.affected.every(a => typeof a.depth === 'number' && a.depth >= 1), true);
+
+  // 3. bundle.partLinks connects existing parts as an acyclic DAG and rejects cycles / unknown parts.
+  const head = (await app.snapshot(owner)).state.spaces.find(s => s.id === 'economics').structure.revisions.at(-1);
+  const pA = head.parts[0].id;
+  const pB = head.parts[1].id;
+  await assert.rejects(
+    app.propose(owner, selfDecided.revision, {
+      spaceId: 'economics', title: 'bad partLink', reason: 'missing',
+      bundle: { partLinks: [{ parentPartId: pA, childPartId: 'nonexistent-part' }] }
+    }),
+    { code: 'invalid_bundle' });
+  await assert.rejects(
+    app.propose(owner, selfDecided.revision, {
+      spaceId: 'economics', title: 'cycle partLink', reason: 'cycle',
+      bundle: { partLinks: [{ parentPartId: pB, childPartId: pA }] }
+    }),
+    { code: 'invalid_bundle' });
+
+  const linkProp = await app.propose(owner, selfDecided.revision, {
+    spaceId: 'economics', title: 'new child part', reason: 'attach new part',
+    bundle: {
+      placements: [{ partId: 'sub-io', partName: 'IO 子部分', member: 'economy' }],
+      partLinks: [{ parentPartId: pA, childPartId: 'sub-io' }]
+    }
+  });
+  const linked = await app.decide(owner, linkProp.revision, { proposalId: linkProp.id, status: 'adopted' });
+  assert.ok(linked.adopted.structureRevisionId);
+  const afterSpace = (await app.snapshot(owner)).state.spaces.find(s => s.id === 'economics');
+  const afterHead = afterSpace.structure.revisions.find(r => r.id === afterSpace.structure.head);
+  assert.ok(afterHead.parts.find(p => p.id === pA).children.includes('sub-io'));
+
+  // 4. concresco_list_relations filters and deterministic pagination via real HTTP MCP endpoint.
+  const token = await createCredential(paths.access, 'test-reader', ['read']);
+  const running = await service(t, paths);
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(running.origin + '/mcp'), {
+    requestInit: { headers: { Authorization: 'Bearer ' + token } }
+  }));
+  try {
+    const p1 = JSON.parse((await client.callTool({ name: 'concresco_list_relations', arguments: { limit: 3, offset: 0 } })).content[0].text);
+    const p2 = JSON.parse((await client.callTool({ name: 'concresco_list_relations', arguments: { limit: 3, offset: 3 } })).content[0].text);
+    assert.equal(p1.returned, 3);
+    assert.equal(p1.truncated, true);
+    assert.equal(p1.nextOffset, 3);
+    assert.equal(p1.total, p2.total);
+    assert.equal(p1.relations.some(r => p2.relations.some(x => x.id === r.id)), false);
+
+    const byFw = JSON.parse((await client.callTool({ name: 'concresco_list_relations', arguments: { framework: 'io', typePrefix: 'io:', spaceId: 'economics' } })).content[0].text);
+    assert.equal(byFw.total, 1);
+    assert.equal(byFw.truncated, false);
+    assert.equal(byFw.nextOffset, null);
+    assert.equal(byFw.relations[0].framework, 'io');
+    assert.equal(byFw.relations[0].conditions, '产业间中间购买');
+    assert.equal(byFw.relations[0].basis, 'BEA 投入产出表主对角线');
+  } finally {
+    await client.close();
+  }
+});
