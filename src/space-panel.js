@@ -4,7 +4,7 @@ export function mountSpaceChat({context,request,draft,css}){
   style.rel='stylesheet';style.href=css;document.head.append(style)
   const panel=document.createElement('div')
   panel.id='space-chat-panel'
-  panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" aria-live="polite"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
+  panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" aria-live="polite"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label> <label title="仅本轮，允许查找、计算、创建分支、保存空间笔记和准备草稿"><input type="checkbox" id="sc-allow">允许空间操作</label><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
   document.body.append(panel)
   const el=s=>panel.querySelector('#sc-'+s), log=el('log'),input=el('input'),status=el('status'),select=el('target')
   let target='here',previous='',seq=0,last='',reply=null,open=false,posting=false,timer,shown,seenScope=''
@@ -25,7 +25,7 @@ export function mountSpaceChat({context,request,draft,css}){
   const make=(tag,text,parent)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n}
   const action=(parent,label,fn)=>{const b=make('button',label,parent);b.onclick=fn}
   function switchTo(next){
-    status.textContent='';el('attach').checked=next==='here'||next==='main'
+    el('allow').checked=false;status.textContent='';el('attach').checked=next==='here'||next==='main'
     drafts.set(previous,input.value);target=next;previous='';last='';reply=null;el('quote').hidden=true;refresh()
   }
   function quote(row,to,origin){
@@ -68,11 +68,28 @@ export function mountSpaceChat({context,request,draft,css}){
       make('h3',data.id==='main'?'一起看全局':'从这里开始研究',log)
       make('p','每个空间保留独立对话。切到主空间可委派当前页面，子空间完成后自动回传。发送前可展开核对材料。',log)
     }
+    if(data.notes?.length){
+      const n=make('details','',log)
+      make('summary','空间笔记 · '+data.notes.length,n)
+      for(const entry of data.notes.slice().reverse()){make('p',entry.text,n);make('small',entry.source,n)}
+    }
     for(const row of data.rows){
       const a=make('div','',log);a.className='sc-turn'
       const meta=make('small',[row.via?(row.to?'委派 → ':'来自 ')+row.via:'',row.source,new Date(row.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})].filter(Boolean).join(' · '),a)
       meta.title=row.source
       make('div',row.question,a).className='sc-q'
+      for(const step of row.actions||[]){
+        const d=make('details','',a)
+        const title=({note:'保存笔记',find:'查找',compare:'比较',branch:'子空间',draft:'草稿'})[step.name]||'操作'
+        make('summary',(step.status==='done'?'✓ ':'× ')+title+' · '+step.result.slice(0,48),d)
+        make('p',step.value,d);make('p',step.result,d)
+        if(step.target)action(d,'进入分支',()=>switchTo(step.target))
+        if(step.name==='draft'&&draft)action(d,'填入本页草稿',()=>{status.textContent=draft({...row,answer:step.value})||''})
+      }
+      if(row.ticket||row.receipt){
+        const d=make('details','',a);make('summary',row.receipt?'已收到回执':'消息与执行记录',d)
+        for(const [name,v] of [['消息',row.id],['原消息',row.inReplyTo],['任务',row.ticket],['执行',row.assignment],['投递',row.outbound],['回执',row.receipt]])if(v)make('div',name+' · '+v,d).style.overflowWrap='anywhere'
+      }
       if(row.answer)make('div',row.answer,a).className='sc-a'
       if(row.status==='running')make('small','正在回答…',a)
       if(row.error)make('p',row.error,a)
@@ -123,6 +140,7 @@ export function mountSpaceChat({context,request,draft,css}){
   el('follow').onclick=()=>switchTo('here')
   el('attach').onchange=refresh
   select.onchange=()=>switchTo(select.value)
+  let pending
   async function send(delegate=false){
     const question=input.value.trim()
     if(posting||!question)return
@@ -131,9 +149,11 @@ export function mountSpaceChat({context,request,draft,css}){
     posting=true;status.textContent='正在提交…';input.disabled=true
     const slot=previous
     try{
-      const data=await request({op:'send',target:dest,requestId:crypto.randomUUID(),question,scope:ctx.scope,label:ctx.label,source:el('attach').checked?ctx.source:'未附页面',evidence:el('attach').checked?ctx.evidence:'',delegate,origin:delegate?'main':reply?.origin,quote:reply?.id})
+      const signature=JSON.stringify([slot,dest,question,delegate,reply?.id,ctx.scope,el('allow').checked])
+      if(pending?.signature!==signature)pending={signature,id:crypto.randomUUID()}
+      const data=await request({op:'send',target:dest,requestId:pending.id,allow:el('allow').checked,question,scope:ctx.scope,label:ctx.label,source:el('attach').checked?ctx.source:'未附页面',evidence:el('attach').checked?ctx.evidence:'',delegate,origin:delegate?'main':reply?.origin,quote:reply?.id})
       if(data.error)throw Error(data.error)
-      drafts.delete(slot)
+      pending=null;el('allow').checked=false;drafts.delete(slot)
       if(previous===slot){input.value='';reply=null;el('quote').hidden=true;last=''}
       status.textContent=delegate?'已委派，结果会自动回到主空间。':''
     }catch(e){status.textContent=e.message}

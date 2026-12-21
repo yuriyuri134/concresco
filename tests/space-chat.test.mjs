@@ -16,6 +16,11 @@ try{
  chat(send);chat(send);await wait()
  assert.equal(calls.length,1)
  assert.equal(list().rows.length,2)
+ assert.equal(list().rows[0].receipt,list().rows[1].id)
+ assert.equal(list().rows[1].inReplyTo,list('A').rows[0].id)
+ assert(chat(send).duplicate)
+ assert.match(chat({...send,question:'different'}).error,/冲突/)
+ assert.match(chat({...send,scope:'B'}).error,/冲突/)
  assert.equal(list('B').rows.length,0)
  chat=createSpaceChat(dir,'test',run)
  chat(send);await wait();assert.equal(calls.length,1)
@@ -33,4 +38,22 @@ try{
  assert.equal(list('B').rows.length,0)
  assert.equal(chat({op:'list',target:'__proto__'}).error,'请先进入一个已有空间')
 }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('space tools execute once per authorized message, persist notes and return DSH delivery ids',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'cc-ops-'))
+ try{
+   const script=[{tool:'branch',value:'成本'},{tool:'note',value:'历史样本'},{tool:'note',value:'历史样本'},{tool:'compare',value:'12.9802,9.4944'}]
+   const run=async()=>({thread:'a',text:script.length?JSON.stringify(script.shift()):'完成'})
+   const chat=createSpaceChat(dir,'test',run)
+   const send={op:'send',target:'here',scope:'us',question:'保存笔记',requestId:'us-economy-sample-01',allow:true,delegate:true,origin:'main'}
+   chat(send);await new Promise(r=>setImmediate(r))
+   const data=createSpaceChat(dir,'test',run)(send)
+   assert(data.duplicate);assert.equal(data.notes.length,1)
+   const row=data.rows[0];assert.equal(row.status,'done',row.error)
+   assert.equal(row.actions.length,3);assert(row.actions[2].result.includes('-3.4858'))
+   assert.equal(data.rooms.filter(r=>r.branch).length,1)
+   assert(row.ticket&&row.assignment&&row.outbound)
+   assert.equal(chat({op:'list',target:'main'}).rows[1].id,'dsh-superagent:'+row.outbound)
+ }finally{rmSync(dir,{recursive:true,force:true})}
 })
