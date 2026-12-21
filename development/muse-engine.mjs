@@ -95,7 +95,9 @@ function createOriginal(config, credential) {
   const admin = "C:\\concresco\\.git\\worktrees\\concresco-dev-unified";
   check(process.platform==='win32' && root===dev && state===join(process.env.USERPROFILE,'.concresco','private','concresco-self','development'),
     'invalid_development_directory');
-  check(config.actor==='Muse','invalid_development_identity');
+  check(config.actor==='Muse'||config.actor==='Gemini','invalid_development_identity');
+  const credentialHashFile = config.actor==='Gemini'?'gemini-dev.sha256':'muse.sha256';
+  const canWriteShared = config.actor==='Muse';
   function execute(op, args) {
     check(realpathSync.native(root)===dev && realpathSync.native(admin)===admin &&
       resolve(git('rev-parse','--show-toplevel').trim())===dev &&
@@ -113,6 +115,7 @@ function createOriginal(config, credential) {
       return {sha256:sha(text),...chunk(text,args.offset)};
     }
     if (op==='write') {
+      check(canWriteShared,'read_only');
       check(editable.includes(name),'read_only');
       check(!args.content.includes('\0') && Buffer.byteLength(args.content)<=maxSize &&
         Buffer.from(args.content).toString()===args.content,'invalid_content');
@@ -152,7 +155,7 @@ function createOriginal(config, credential) {
     let fd;
     try {
       check(typeof credential==='string' && /^[A-Za-z0-9_-]{43}$/.test(credential) &&
-        readFileSync(join(state,'muse.sha256'),'utf8').trim()===sha(credential),'forbidden');
+        readFileSync(join(state,credentialHashFile),'utf8').trim()===sha(credential),'forbidden');
       check(key,'unknown_tool');
       const parsed = z.strictObject(specs[key][1]).safeParse(input);
       check(parsed.success,'invalid_arguments');
