@@ -61,6 +61,13 @@
     app.revision = result.revision;
     return result;
   };
+  app.agentConfig = () => request('/agent');
+  app.agent = (action, data) => request('/agent/' + action, { revision: app.revision, data });
+  app.proposeAnswer = async data => {
+    const result = await request('/contributions', { revision: app.revision, data });
+    app.revision = result.revision;
+    return result;
+  };
   app.impact = id => request('/impact/' + encodeURIComponent(id));
   app.bridges = () => request('/bridges');
   app.preview = data => request('/migration/preview', { data });

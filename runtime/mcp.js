@@ -61,6 +61,14 @@ export function createMcpServer(app) {
     return {
       revision, record,
       continuation: {
+        ...(record.versions[0].replyTo?.stance === '与 Agent 讨论' ? {
+          researchSources: (record.versions[0].composition?.basis || []).map(({itemId,versionId}) => {
+            const source = state.items.find(i=>i.id===itemId)?.versions.find(v=>v.id===versionId);
+            return { itemId, versionId, title:source?.title, type:source?.payload?.type,
+              decisions:adoptedIn.map(({spaceId})=>({spaceId,current:state.spaces.find(s=>s.id===spaceId)
+                ?.refs.find(r=>r.itemId===itemId)?.versionId??null})) };
+          })
+        } : {}),
         adoptedIn, openProposals, replyCount: replies.length, replies: replies.slice(0, 50),
         citationCount: citations.length, citations: citations.slice(0, 50)
       }
@@ -171,6 +179,10 @@ export function createMcpServer(app) {
         revision,
         spaces: state.spaces.map(({ id, name, refs }) => ({ id, name, recordCount: refs.length,
           openProposals: state.proposals.filter(p => p.spaceId === id && p.status === 'open').length })),
+        researchQuestions: state.items.filter(i=>i.kind==='question'&&i.versions[0].replyTo?.stance==='与 Agent 讨论')
+          .slice(-25).reverse().map(i=>({id:i.id, title:i.versions[0].title, base:i.versions[0].id,
+            spaces:state.spaces.filter(s=>s.refs.some(r=>r.itemId===i.id)).map(s=>s.id),
+            answerCount:state.proposals.filter(p=>p.itemId===i.id).length})),
         pending: state.proposals.filter(p => p.status === 'open').reverse().slice(0, 25)
           .map(p => p.kind === 'bundle'
             ? {

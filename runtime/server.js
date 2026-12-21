@@ -10,6 +10,7 @@ import { allScopes, authenticate, runtimePaths } from './access.js';
 import { createMcpServer } from './mcp.js';
 import { githubPublications } from './publication.js';
 import { openStore, WorkspaceError } from './store.js';
+import { createAgentBridge } from './agent.js';
 import { createWorkspace } from './workspace.js';
 
 const maxBody = 16 * 1024 * 1024;
@@ -18,7 +19,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/studio.html', ['studio.html', 'text/html; charset=utf-8']],
   ['/src/style.css', ['src/style.css', 'text/css; charset=utf-8']],
-  ...['data-table.js', 'models.js', 'packs.js', 'domain.js', 'browser-workspace.js', 'views-objects.js', 'studio.js', 'app.js'].map(file =>
+  ...['data-table.js', 'models.js', 'packs.js', 'domain.js', 'browser-workspace.js', 'views-objects.js', 'studio.js', 'dialogue.js', 'app.js'].map(file =>
     ['/src/' + file, ['src/' + file, 'text/javascript; charset=utf-8']])
 ]);
 
@@ -133,7 +134,7 @@ function parseCookie(header, name) {
 }
 
 export async function startServer({
-  directory, access, port = 8000, publicRepo, publications,
+  directory, access, port = 8000, publicRepo, publications, agent,
   localBrowser = process.env.CONCRESCO_REQUIRE_BROWSER_TOKEN !== '1',
   localActor = process.env.CONCRESCO_LOCAL_ACTOR || '本地参与者'
 } = {}) {
@@ -149,6 +150,7 @@ export async function startServer({
   }
   const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
   const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
+  const routeAgent = createAgentBridge(directory, agent);
   const identity = new AsyncLocalStorage();
   const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
   const server = createServer(async (request, response) => {
@@ -183,7 +185,18 @@ export async function startServer({
           }
           await identity.run(actor, () => mcp(request, response));
         } else {
-          json(response, 200, await api(workspace, actor, request, url));
+          const path = url.pathname.slice('/api/v1'.length);
+          if (path === '/agent' || path.startsWith('/agent/')) {
+            // Triggering a metered external service is reserved to the local browser.
+            if (request.headers.authorization || !hasValidBrowserSession(request) ||
+                (request.method === 'POST' && request.headers.origin !== 'http://' + address)) {
+              throw new WorkspaceError(403, 'local_only', '仅本机浏览器会话可以使用此通道。');
+            }
+            const body = request.method === 'POST' ? await readJson(request) : undefined;
+            json(response, 200, await routeAgent(workspace, actor, path, request.method, body));
+          } else {
+            json(response, 200, await api(workspace, actor, request, url));
+          }
         }
         return;
       }

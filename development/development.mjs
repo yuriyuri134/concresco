@@ -16,9 +16,9 @@ const page = { offset: z.number().int().min(0).optional().default(0) };
 const maxSize = 512 * 1024;
 const editablePaths = new Set([
   'index.html','studio.html','scripts/build.mjs',
-  'src/app.js','src/browser-workspace.js','src/data-table.js','src/domain.js','src/models.js',
+  'src/dialogue.js', 'src/app.js','src/browser-workspace.js','src/data-table.js','src/domain.js','src/models.js',
   'src/packs.js','src/studio.js','src/style.css','src/views-objects.js',
-  'runtime/access.js','runtime/cli.js','runtime/client.js','runtime/mcp.js','runtime/publication.js',
+  'runtime/agent.js', 'runtime/access.js','runtime/cli.js','runtime/client.js','runtime/mcp.js','runtime/publication.js',
   'runtime/server.js','runtime/store.js','runtime/workspace.js',
   'tests/browser.test.mjs','tests/data-table.test.mjs','tests/git.test.mjs','tests/journey.mjs','tests/models.test.mjs','tests/workspace.test.mjs'
 ]);

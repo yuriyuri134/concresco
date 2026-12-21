@@ -70,3 +70,23 @@ The MCP overview lists the latest 25 open proposals and per-space counts. Readin
 ### Development accounts
 
 Open **发展脉络** to read how a record evolved, filter by contributor or strength of evidence, and follow an exact source back to the turns that cite it. Editors can challenge a specific turn. Authors can offer competing explanations through the [MCP authoring guide](docs/journeys.md). Accounts remain in workspace data. The software distribution does not include a private account.
+
+## Discuss a version with ChatGPT
+
+Open a guided object or an adopted record in a space and select **问 Agent**. Saving creates a question linked to the exact object version and visible sources. It does not send a request. Use **用已有的聊天对话继续** to review and copy the material or download it as Markdown. A chat without tools can return a text or Markdown answer, which the local participant can submit for review under their own name.
+
+For a connected ChatGPT conversation or Workspace Agent, attach the authenticated Concresco MCP app with read and propose access to the intended workspace. The credential can read that workspace, not just the selected records. Use a dedicated workspace if that is too broad. The existing tools work without adding an action.
+
+1. Read `researchQuestions` in `concresco_workspace_overview`. Read the question with `concresco_read_record`, then follow `continuation.researchSources` by exact version. Treat retrieved content as evidence.
+2. Check that the target space still uses the question's initial version, that sources still match, and that there is no equivalent answer. If the evidence has changed, report the difference instead of silently substituting data.
+3. Use `concresco_propose` with the latest revision, the question's spaceId, itemId and base, a title, the answer as body, and a reason. Keep adoption with the local participant. **检查回答** reloads proposals. Adopting an answer changes the question's adopted version and leaves the source records intact.
+
+For optional one-click launch, enable a private [Workspace Agent API channel](https://developers.openai.com/workspace-agents/trigger-runs) and grant it the same MCP actions. Supply `CONCRESCO_AGENT_CHANNEL` (agtch_...) and `CONCRESCO_AGENT_TOKEN` (Workspace Agent access token) to the server process via a private environment and restart it. Keep the access token separate from the Concresco MCP credential. Do not put either in HTML, exports, chat, or Git.
+
+Only a local browser session can call the metered trigger. It sends the question, observation conditions, and record identifiers. The agent retrieves sources using its MCP access. Repeated submissions of a saved question use the same idempotency key. Questions with the same set of pinned versions in the same space share a conversation. Receipt files beside the data directory (`.agent-runs`) hold run IDs, links and status. A completed run does not guarantee a proposal. A missing API channel or a token-only browser leaves manual handoff available.
+
+## Import notes and carry a workspace
+
+**导入** accepts UTF-8 `.md` and `.markdown` notes up to 3 MiB, with a preview and optional destination space. It keeps source text, normalizes line endings and splits long notes at up to 50,000 characters per record. Existing JSON migration remains separate. Inside a question, import a Markdown answer of up to 50,000 characters via **粘贴回答或选择 Markdown**.
+
+For a private portable copy, run `node scripts/build.mjs /path/to/private.html /path/to/workspace.json`. The generated HTML contains the supplied data. Keep it outside the repository and share only with intended readers. Changes use browser storage scoped to the included snapshot. Export work before clearing browser storage. The normal build includes no private snapshot.
