@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { access, link, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 export const groups = ['items', 'spaces', 'relations', 'proposals', 'events'];
@@ -98,7 +98,14 @@ export async function openStore(workspacePath) {
   async function writeObject(folder, value) {
     const text = encode(value);
     const id = digest(text);
-    await installFile(join(folder, id + '.json'), text);
+    const target = join(folder, id + '.json');
+    try {
+      await access(target);
+      return id;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await installFile(target, text);
     return id;
   }
 

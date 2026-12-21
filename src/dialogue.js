@@ -21,8 +21,23 @@ function markdownParts(text){
 }
 async function importMarkdown(file){
   const text=await markdownText(file);
-  const title=(text.match(/^#\s+(.+)$/m)?.[1]||file.name.replace(/\.(md|markdown)$/i,'')).trim().slice(0,140);
+  const title=(text.match(/^#\s+(.+)$/m)?.[1]||file.name.replace(/\.(md|markdown|mdown|mkd|txt)$/i,'')).trim().slice(0,140);
   const chunks=markdownParts(text);
+  const buildNext=(baseState,label,sid)=>{
+    const next=structuredClone(baseState),sp=sid?next.spaces.find(s=>s.id===sid):null;
+    if(sid&&!sp)throw Error('目标空间已不存在，请重新选择。');
+    let firstId;
+    for(const [n,body] of chunks.entries()){
+      const id=uid(),v=uid();firstId??=id;
+      const itemTitle=label+(chunks.length>1?' · '+(n+1)+'/'+chunks.length:'');
+      next.items.push({id,kind:'artifact',versions:[{id:v,parent:null,at:now(),author:next.author,title:itemTitle,body,note:file.name}]});
+      sp?.refs.push({itemId:id,versionId:v});
+      if(id!==firstId)next.relations.push({id:uid(),from:firstId,to:id,type:'后续章节'});
+    }
+    next.events.unshift({id:uid(),at:now(),author:next.author,spaceId:sid||null,text:'从 Markdown 导入 '+file.name});
+    validate(next);
+    return {next,firstId};
+  };
   modal('导入 Markdown',`<div class="notice">${h(file.name)} · ${text.length.toLocaleString()} 字符 · 新增 ${chunks.length} 条材料。保留 Markdown 原文，现有内容不变。</div>`+
     field('材料标题','title',title,'input','required maxlength="140"')+
     selectField('加入空间','space',[['','作为独立材料'],...state.spaces.map(s=>[s.id,s.name])],space(current)?.id||'')+
@@ -31,23 +46,37 @@ async function importMarkdown(file){
       const label=trim(form.get('title')),sid=form.get('space');
       if(!label)throw Error('请填写标题。');
       if(workspace.busy||workspace.dirty)throw Error('请先处理未保存的修改。');
-      const next=structuredClone(state),sp=next.spaces.find(s=>s.id===sid);
-      let firstId;
-      for(const [n,body] of chunks.entries()){
-        const id=uid(),v=uid();firstId??=id;
-        const title=label+(chunks.length>1?' · '+(n+1)+'/'+chunks.length:'');
-        next.items.push({id,kind:'artifact',versions:[{id:v,parent:null,at:now(),author:state.author,title,body,note:file.name}]});
-        sp?.refs.push({itemId:id,versionId:v});
-        if(id!==firstId)next.relations.push({id:uid(),from:firstId,to:id,type:'后续章节'});
-      }
-      next.events.unshift({id:uid(),at:now(),author:state.author,spaceId:sid||null,text:'从 Markdown 导入 '+file.name});
-      validate(next);
-      workspace.busy=true;
+      const btn=$('modalForm')?.querySelector('button[type="submit"]');
+      if(btn){btn.disabled=true;btn.textContent='正在导入…'}
+      workspace.busy=true;workspaceStatus();
       try{
-        if(workspace.enabled)state=await workspace.save(next);
-        else{localStorage.setItem(KEY,JSON.stringify(next));state=next}
+        let firstId;
+        if(workspace.enabled){
+          if(newerRevision){state=await workspace.read();newerRevision=false}
+          let built=buildNext(state,label,sid);firstId=built.firstId;
+          try{
+            state=await workspace.save(built.next);
+          }catch(error){
+            if(error.status!==409)throw error;
+            state=await workspace.read();newerRevision=false;
+            built=buildNext(state,label,sid);firstId=built.firstId;
+            try{state=await workspace.save(built.next)}
+            catch(retryError){
+              if(retryError.status===409)throw Error('工作区正在被其他操作更新，请稍后重试。');
+              throw retryError;
+            }
+          }
+          newerRevision=false;connectionLost=false;
+        }else{
+          const built=buildNext(state,label,sid);firstId=built.firstId;
+          localStorage.setItem(KEY,JSON.stringify(built.next));state=built.next;
+        }
         closeModal();navigate(sid||'all','overview');choose(firstId);toast('已导入 '+chunks.length+' 条材料。');
-      }finally{workspace.busy=false;workspaceStatus()}
+      }finally{
+        workspace.busy=false;
+        if(btn?.isConnected){btn.disabled=false;btn.textContent='导入材料'}
+        workspaceStatus();
+      }
     });
 }
 
@@ -181,7 +210,7 @@ function showQuestion(sid,key){
       <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">打开 ChatGPT ↗</a></div>
     </details>
     ${ready?`<details><summary>粘贴回答或选择 Markdown</summary>
-       <input type="file" id="agent-markdown" aria-label="选择 Markdown 回答" accept=".md,.markdown,text/markdown">
+       <input type="file" id="agent-markdown" aria-label="选择 Markdown 回答" accept=".md,.markdown,.mdown,.mkd,.txt">
        ${field('回答原文','answer','','textarea','maxlength="50000" rows="6"')}
        <button type="submit">存为待审提案</button></details>`:''}
     </div>`,'<button type="button" data-act="close-modal">关闭</button>',async form=>{

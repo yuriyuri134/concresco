@@ -10,7 +10,12 @@
     busy: false,
     dirty: false
   };
-  async function request(path, data) {
+  async function refreshLocalSession() {
+    try {
+      await fetch('/', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    } catch {}
+  }
+  async function request(path, data, retried = false) {
     const response = await fetch('/api/v1' + path, {
       method: data === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -19,6 +24,10 @@
       cache: 'no-store',
       redirect: 'error'
     });
+    if (response.status === 401 && !token && !retried) {
+      await refreshLocalSession();
+      return request(path, data, true);
+    }
     const result = await response.json();
     if (!response.ok) throw Object.assign(Error(result.message || '工作区请求失败。'), { status: response.status });
     return result;

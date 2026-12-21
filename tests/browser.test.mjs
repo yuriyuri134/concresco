@@ -858,3 +858,97 @@ test('question pins visible evidence, starts once locally and receives an MCP an
   assert.equal(await p.locator('.detail .bodytext img').count(),0);
   assert.deepEqual(errors,[]);
 });
+
+test('import accepts .txt, auto-syncs stale tabs and refreshes local session after server restart',
+  { timeout: 45_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'concresco-import-resilience-'));
+    const paths = { directory: join(root, 'data'), access: join(root, 'access') };
+    let running = await startServer({ ...paths, port: 0, localBrowser: true, localActor: 'local-user' });
+    const stop = async () => new Promise(resolve => {
+      running.server.close(resolve);
+      running.server.closeAllConnections();
+    });
+    t.after(async () => { await stop(); await rm(root, { recursive: true, force: true }); });
+    const owner = await createCredential(paths.access, 'owner', allScopes);
+    const agent = await createCredential(paths.access, 'bg-agent', ['read', 'write']);
+    let ownerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: owner });
+    const seeded = await ownerApi.import(initialRevision, globalThis.ConcrescoDomain.seed());
+    const agentApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: agent });
+
+    const browser = await chromium.launch({ channel: process.env.CONCRESCO_BROWSER_CHANNEL || undefined });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    page.setDefaultTimeout(6000);
+
+    await page.goto(running.origin);
+    await page.getByText('文件工作区', { exact: false }).first().waitFor({ state: 'visible' });
+
+    const input = page.locator('#importFile');
+    const accept = await input.getAttribute('accept');
+    assert.match(accept, /\.md,/);
+    assert.match(accept, /\.txt\b/);
+    assert.match(accept, /\.json\b/);
+    assert.ok(!accept.includes('text/markdown'), 'Should not include unregistered text/markdown MIME');
+
+    // 1. Import a .txt file as plain-text artifact
+    await input.setInputFiles({
+      name: 'note-sample.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('纯文本导入测试内容\n第二行记录。')
+    });
+    await page.getByRole('heading', { name: '导入 Markdown' }).waitFor();
+    assert.equal(await page.locator('#f-title').inputValue(), 'note-sample');
+    await page.getByRole('button', { name: '导入材料', exact: true }).click();
+    await page.locator('#detail .title').filter({ hasText: 'note-sample' }).waitFor();
+    await page.getByRole('status').getByText('已导入 1 条材料。').waitFor();
+    const afterTxt = await ownerApi.search('note-sample');
+    assert.equal(afterTxt.records.length, 1);
+    assert.equal(afterTxt.records[0].kind, 'artifact');
+
+    // 2. Concurrent write makes the open tab stale; Markdown import should auto-sync and succeed
+    await agentApi.createRecord(afterTxt.revision, {
+      kind: 'research',
+      title: '并发写入的后台研究',
+      body: 'Must survive stale tab Markdown import.',
+      spaceId: 'concresco'
+    });
+    await input.setInputFiles({
+      name: 'stale-tab-import.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# 陈旧标签页导入\n\n应该自动同步并保留并发记录。')
+    });
+    await page.getByRole('heading', { name: '导入 Markdown' }).waitFor();
+    await page.getByRole('button', { name: '导入材料', exact: true }).click();
+    await page.locator('#detail .title').filter({ hasText: '陈旧标签页导入' }).waitFor();
+    assert.equal((await ownerApi.search('陈旧标签页导入')).records.length, 1);
+    assert.equal((await ownerApi.search('并发写入的后台研究')).records.length, 1);
+
+    // 3. Restart server on the same port (rotates browserSession cookie); open tab auto-refreshes session
+    const port = running.server.address().port;
+    await stop();
+    running = await startServer({ ...paths, port, localBrowser: true, localActor: 'local-user' });
+    ownerApi = connectWorkspace({ CONCRESCO_URL: running.origin, CONCRESCO_TOKEN: owner });
+
+    await input.setInputFiles({
+      name: 'after-restart.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# 重启后自动重连导入\n\n不应弹出密码凭据框。')
+    });
+    await page.getByRole('heading', { name: '导入 Markdown' }).waitFor();
+    await page.getByRole('button', { name: '导入材料', exact: true }).click();
+    await page.locator('#detail .title').filter({ hasText: '重启后自动重连导入' }).waitFor();
+    assert.equal(await page.getByLabel('工作区凭据').count(), 0);
+    assert.equal((await ownerApi.search('重启后自动重连导入')).records.length, 1);
+
+    // Also verify refresh button works cleanly on rotated session
+    await stop();
+    running = await startServer({ ...paths, port, localBrowser: true, localActor: 'local-user' });
+    await page.getByRole('button', { name: '重新读取' }).click();
+    await page.getByRole('status').getByText('已读取工作区最新版本。').waitFor();
+    assert.equal(await page.getByLabel('工作区凭据').count(), 0);
+
+    assert.ok(seeded.revision);
+    assert.deepEqual(errors, []);
+  });

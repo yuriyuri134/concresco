@@ -104,6 +104,7 @@ function legacyWorkspace(){
 let state=workspace.enabled?{items:[],spaces:[],relations:[],proposals:[],events:[],sim:{mpc:.65,spend:10},author:'本地参与者'}:legacyWorkspace()||(portable?validate(JSON.parse(portable.textContent)):seed());
 let storageOK=true;
 let newerRevision=false;
+let connectionLost=false;
 let current='all',tab='home',selected=null,selectedVersion=null,filter='',detailOpen=false;
 const $=id=>document.getElementById(id);
 function workspaceStatus(){
@@ -113,6 +114,10 @@ function workspaceStatus(){
   return;
  }
  if(workspace.busy){status.textContent='正在保存到工作区…';return}
+ if(connectionLost){
+  status.innerHTML=(workspace.dirty?'草稿未保存 · 可先导出 ':'')+'连接已断开 <button class="small" data-act="workspace-reconnect">重新连接</button>';
+  return;
+ }
  if(!workspace.revision){
   status.innerHTML='<button class="small" data-act="workspace-connect">连接工作区</button>';
   return;
@@ -146,6 +151,7 @@ async function save(message){
 function setWorkspaceState(next){
  state=next;
  newerRevision=false;
+ connectionLost=false;
  if(!space(current)&&current!=='all'){current=state.spaces[0]?.id||'all';tab=state.spaces.length?'structure':'overview'}
  if(selected&&!item(selected)){selected=null;selectedVersion=null;detailOpen=false}
  render();
@@ -158,6 +164,13 @@ function connectWorkspace(){
   tab='home';
   setWorkspaceState(next);
  });
+}
+async function reconnectWorkspace(){
+ try{setWorkspaceState(await workspace.read());toast('已重新连接工作区。')}
+ catch(error){
+  if(error.status===401)connectWorkspace();
+  else{connectionLost=true;workspaceStatus();toast(error.message||'暂时无法连接工作区。')}
+ }
 }
 async function refreshWorkspace(){
  try{setWorkspaceState(await workspace.read());toast('已读取工作区最新版本。')}
@@ -176,7 +189,14 @@ async function previewImport(data){
 function workspaceAction(act){
  if(!workspace.enabled)return false;
  if(workspace.busy&&act!=='export'){toast('正在保存工作区。');return true}
- if(act==='workspace-connect'){connectWorkspace();return true}
+ if(act==='workspace-connect'){reconnectWorkspace();return true}
+ if(act==='workspace-reconnect'){
+  if(workspace.dirty){
+   modal('重新连接工作区','<p>请先导出需要保留的草稿。重新连接会用服务上的最新版本替换本页草稿。</p>',
+    submitFoot('确认重新连接'),()=>{closeModal();return reconnectWorkspace()});
+  }else reconnectWorkspace();
+  return true;
+ }
  if(act==='workspace-refresh'){
   if(workspace.dirty){
    modal('重新读取工作区','<p>请先导出需要保留的草稿。重新读取会用服务上的最新版本替换本页草稿。</p>',
@@ -191,7 +211,7 @@ function workspaceAction(act){
  }
  if(act==='export'||act==='close-modal')return false;
  if(workspace.busy||workspace.dirty){toast(workspace.busy?'正在保存工作区。':'请先导出草稿或重新读取工作区。');return true}
- if(!workspace.revision){connectWorkspace();return true}
+ if(!workspace.revision){reconnectWorkspace();return true}
  return false;
 }
 function event(text,spaceId=current==='all'?null:current){state.events.unshift({id:uid(),at:now(),text,spaceId,author:state.author})}
@@ -1485,7 +1505,7 @@ case'follow-space':{const record=selected;navigate(id,'overview');choose(record)
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('svg [data-act]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}))}});
 document.addEventListener('input',e=>{if(globalThis.ConcrescoViews)ConcrescoViews.handleInput(vxCtx(),e);if(e.target.id==='search'){filter=e.target.value;const s=space(current),rs=getRefs(),list=tab==='research'?rs.filter(r=>['question','research','observation','activity','tool','dataset'].includes(item(r.itemId).kind)):rs;if(s?.view==='simulation'&&tab==='overview')return;$('recordArea').innerHTML=tab==='overview'&&s?.view==='network'?graph(list):cards(list,s?.view||'cards')}else if(e.target.id==='mpc'||e.target.id==='spend'){state.sim[e.target.id]=Number(e.target.value);updateSim();if(!workspace.enabled)save()}});
 $('dialog').addEventListener('cancel',e=>{e.preventDefault();dismissDialog()});
-$('importFile').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(/\.(md|markdown)$/i.test(file.name))return await importMarkdown(file);if(!/\.json$/i.test(file.name)&&file.type!=='application/json')throw Error('请选择 Markdown 或 JSON 文件。');if(file.size>15*1024*1024)throw Error('文件过大。');const incoming=JSON.parse(await file.text());if(workspace.enabled){await previewImport(incoming);return}validate(incoming);modal('导入本地备份',`<p>将用备份中的 ${incoming.spaces.length} 个空间和 ${incoming.items.length} 条记录替换当前本地内容。</p><div class="notice warn">请确认已导出需要保留的当前数据。此操作不是合并。</div>`,submitFoot('确认替换'),()=>{state=incoming;current=state.spaces[0]?.id||'all';tab=state.spaces.length?'structure':'overview';selected=null;selectedVersion=null;detailOpen=false;filter='';closeModal();persistRender('备份已导入。')})}catch(err){toast(err.message||'导入失败。')}});
+$('importFile').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(/\.(md|markdown|mdown|mkd|txt)$/i.test(file.name)||(!/\.json$/i.test(file.name)&&(file.type==='text/markdown'||file.type==='text/plain')))return await importMarkdown(file);if(!/\.json$/i.test(file.name)&&file.type!=='application/json')throw Error('请选择 Markdown（.md/.markdown）、文本（.txt）或工作区 JSON 文件。');if(file.size>15*1024*1024)throw Error('文件过大。');const incoming=JSON.parse(await file.text());if(workspace.enabled){await previewImport(incoming);return}validate(incoming);modal('导入本地备份',`<p>将用备份中的 ${incoming.spaces.length} 个空间和 ${incoming.items.length} 条记录替换当前本地内容。</p><div class="notice warn">请确认已导出需要保留的当前数据。此操作不是合并。</div>`,submitFoot('确认替换'),()=>{state=incoming;current=state.spaces[0]?.id||'all';tab=state.spaces.length?'structure':'overview';selected=null;selectedVersion=null;detailOpen=false;filter='';closeModal();persistRender('备份已导入。')})}catch(err){toast(err.message||'导入失败。')}});
 function applyInitialHash(){
  const raw=location.hash.slice(1);
  selected=null;selectedVersion=null;detailOpen=false;
@@ -1542,14 +1562,20 @@ document.addEventListener('change', event=>{
 if(workspace.enabled){
  workspace.read().then(setWorkspaceState).catch(error=>{
   if(error.status===401)connectWorkspace();
-  else toast(error.message);
+  else{connectionLost=true;workspaceStatus();toast(error.message)}
  });
  setInterval(async()=>{
-  if(!workspace.revision||workspace.busy||document.hidden)return;
+  if(workspace.busy||document.hidden)return;
+  if(!workspace.revision){
+   if(connectionLost&&!workspace.dirty)workspace.read().then(setWorkspaceState).catch(()=>{});
+   return;
+  }
   try{
    const result=await workspace.head();
    const hasUpdate=result.revision!==workspace.revision;
-   if(hasUpdate!==newerRevision){newerRevision=hasUpdate;workspaceStatus()}
-  }catch{}
+   if(connectionLost||hasUpdate!==newerRevision){connectionLost=false;newerRevision=hasUpdate;workspaceStatus()}
+  }catch{
+   if(!connectionLost){connectionLost=true;workspaceStatus()}
+  }
  },4000);
 }else void save();
