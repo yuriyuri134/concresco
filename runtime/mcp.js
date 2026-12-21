@@ -123,7 +123,7 @@ export function createMcpServer(app, profile='full') {
           fields: {
             records: '0..30 new atomic records ({ ref?, kind, title, body, payload?, composition? })',
             updates: '0..10 version updates to existing adopted records ({ itemId, base, title, body, payload?, composition?, journey?, citations? })',
-            relations: '0..60 explicit relations ({ from, to, type, framework?, conditions?, basis? }); endpoints may reference existing item IDs or local record ref (bare or ref:<alias>)',
+            relations: '0..60 explicit relations ({ from, to, type, framework?, conditions?, basis?, dependency?, dependencyDirection? }); dependency:true makes the relation a dependency edge for impact analysis whatever its framework type (default: from depends on to; dependencyDirection "to-depends-on-from" when the type arrow runs opposite, e.g. a consumption flow); endpoints may reference existing item IDs or local record ref (bare or ref:<alias>)',
             placements: '0..30 structure placements ({ partId, partName?, partNote?, member, entry? }); creates new part when partName is supplied',
             checks: '0..20 pre-registered cold-entry acceptance questions'
           }
@@ -278,7 +278,7 @@ export function createMcpServer(app, profile='full') {
     referenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reference(revision, data));
   tool('concresco_unreference', 'Remove a record reference from a space after ensuring it is not in the adopted space structure.',
     unreferenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.unreference(revision, data));
-  tool('concresco_create_relation', 'Create an explicit typed relation between two distinct records.',
+  tool('concresco_create_relation', 'Create an explicit typed relation between two distinct records. Optional framework/conditions/basis carry relation context; dependency:true marks a dependency edge for impact analysis (default from depends on to, or dependencyDirection "to-depends-on-from" for flow-typed relations).',
     relationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRelation(revision, data));
   tool('concresco_run_calculation', 'Run a bounded table calculation (summary or multiplier) on an exact input version.',
     calculationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.runCalculation(revision, data));

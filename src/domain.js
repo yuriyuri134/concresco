@@ -327,6 +327,10 @@ function validateContext(r){
  for(const [key,max] of [['framework',240],['conditions',2000],['basis',4000]]){
   if(r?.[key]!==undefined && (typeof r[key]!=='string'||!r[key].trim()||r[key].length>max))throw Error('Invalid relation '+key);
  }
+ if(r?.dependency!==undefined && typeof r.dependency!=='boolean')throw Error('Invalid relation dependency');
+ if(r?.dependencyDirection!==undefined &&
+    (!['from-depends-on-to','to-depends-on-from'].includes(r.dependencyDirection) || r.dependency!==true))
+  throw Error('Invalid relation dependencyDirection');
 }
 const EPISTEMIC_ORIGINS=['user_input','external_tool','ai_synthesis','async_worker'];
 const EPISTEMIC_VERIFICATIONS=['unverified','externally_grounded','disputed','failed_attempt'];

@@ -230,3 +230,55 @@ test('formula-model validates and cascades formulas; boundary predicate filters 
     assert.ok(typeof formatted === 'string' && formatted.length > 5);
   }
 });
+
+test('dependency-marked framework relations join impact analysis; unmarked and legacy whitelist behave as before', () => {
+  const item = id => ({ id, kind: 'object', versions: [{ id: id + '-v1', parent: null, title: id, body: '', author: 't', at: '2026-12-22T00:00:00.000Z' }] });
+  const state = {
+    items: ['hh', 'firm', 'bank', 'claim', 'mfg', 'gov'].map(item),
+    relations: [
+      // Flow-typed: arrow is household -> firm, but the firm depends on the
+      // household, so the dependency direction is declared explicitly.
+      { id: 'r1', from: 'hh', to: 'firm', type: 'nipa:consumption', framework: 'NIPA', dependency: true, dependencyDirection: 'to-depends-on-from' },
+      // Unmarked framework relation stays invisible to impact analysis.
+      { id: 'r2', from: 'firm', to: 'hh', type: 'io:labor-input', framework: 'IO' },
+      // Marked, default direction: from (firm) depends on to (bank).
+      { id: 'r3', from: 'firm', to: 'bank', type: 'io:credit', dependency: true },
+      // Explicitly unmarked.
+      { id: 'r4', from: 'claim', to: 'bank', type: 'io:credit', dependency: false },
+      // Legacy whitelist types keep their exact previous meaning.
+      { id: 'r5', from: 'claim', to: 'mfg', type: '依据' },
+      { id: 'r6', from: 'hh', to: 'mfg', type: '依赖' },
+      // An explicit mark overrides type inference in both directions:
+      // dependency:false silences a whitelist type, and a declared reverse
+      // direction wins over a whitelist type's implied direction
+      // (claim depends on bank here, despite the bank -> claim arrow).
+      { id: 'r7', from: 'gov', to: 'mfg', type: '依据', dependency: false },
+      { id: 'r8', from: 'bank', to: 'claim', type: '依赖', dependency: true, dependencyDirection: 'to-depends-on-from' }
+    ]
+  };
+  const ids = root => M.impactAnalysis(state, root).affected.map(a => a.itemId).sort();
+  assert.deepEqual(ids('hh'), ['firm']); // hh --依赖--> mfg means hh depends on mfg, not the reverse
+  assert.deepEqual(ids('bank'), ['claim', 'firm']);
+  assert.deepEqual(ids('firm'), []);
+  assert.deepEqual(ids('mfg'), ['claim', 'firm', 'hh']); // firm arrives transitively via hh
+  const firmEntry = M.impactAnalysis(state, 'hh').affected.find(a => a.itemId === 'firm');
+  assert.equal(firmEntry.via, 'nipa:consumption');
+  assert.equal(firmEntry.dependency, true);
+  const claimEntry = M.impactAnalysis(state, 'mfg').affected.find(a => a.itemId === 'claim');
+  assert.equal(claimEntry.via, '依据');
+  assert.equal(claimEntry.dependency, undefined);
+
+  // Domain validation: dependency must be boolean, direction needs the mark.
+  const badBool = D.seed();
+  badBool.relations.push({ id: 'rx', from: 'architecture', to: 'product', type: 'nipa:x', dependency: 'yes' });
+  assert.throws(() => D.validate(badBool), /Invalid relation dependency/);
+  const badDir = D.seed();
+  badDir.relations.push({ id: 'rx', from: 'architecture', to: 'product', type: 'nipa:x', dependencyDirection: 'to-depends-on-from' });
+  assert.throws(() => D.validate(badDir), /Invalid relation dependencyDirection/);
+  const badDirValue = D.seed();
+  badDirValue.relations.push({ id: 'rx', from: 'architecture', to: 'product', type: 'nipa:x', dependency: true, dependencyDirection: 'sideways' });
+  assert.throws(() => D.validate(badDirValue), /Invalid relation dependencyDirection/);
+  const good = D.seed();
+  good.relations.push({ id: 'rx', from: 'architecture', to: 'product', type: 'nipa:x', dependency: true, dependencyDirection: 'to-depends-on-from' });
+  assert.doesNotThrow(() => D.validate(good));
+});
