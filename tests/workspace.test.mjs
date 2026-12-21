@@ -993,3 +993,59 @@ test('MCP atomic proposal bundles materialize records, nullable tables, relation
   const savedAfter = await saveRes.json();
   assert.equal(savedAfter.revision, finalSnap.revision);
 });
+
+test('dependency-marked bundle relations materialize, drive impact analysis, and reject invalid marks', async t => {
+  const paths = await temporary(t);
+  const app = createWorkspace(await openStore(paths.directory));
+  const seeded = await app.import(owner, initialRevision, fixture());
+
+  // Invalid marks are rejected at the write door, before any state change.
+  await assert.rejects(
+    app.createRelation(owner, seeded.revision, { from: 'product', to: 'architecture', type: 'nipa:x', dependency: 'yes' }),
+    { code: 'invalid_input' });
+  await assert.rejects(
+    app.createRelation(owner, seeded.revision, { from: 'product', to: 'architecture', type: 'nipa:x', dependencyDirection: 'to-depends-on-from' }),
+    { code: 'invalid_input' });
+  await assert.rejects(
+    app.propose(owner, seeded.revision, {
+      spaceId: 'economics', title: 'bad mark', reason: 'test',
+      bundle: { relations: [{ from: 'product', to: 'architecture', type: 'nipa:x', dependency: 1 }] }
+    }),
+    { code: 'invalid_input' });
+
+  const prop = await app.propose(owner, seeded.revision, {
+    spaceId: 'economics', title: 'dependency marks', reason: 'impact visibility',
+    bundle: {
+      records: [
+        { ref: 'hh', kind: 'object', title: '家庭部门', body: 'households' },
+        { ref: 'firm', kind: 'object', title: '企业部门', body: 'firms' }
+      ],
+      relations: [
+        { from: 'hh', to: 'firm', type: 'nipa:consumption', framework: 'NIPA', dependency: true, dependencyDirection: 'to-depends-on-from' },
+        { from: 'firm', to: 'hh', type: 'io:labor-input', framework: 'IO' }
+      ]
+    }
+  });
+  const decided = await app.decide(owner, prop.revision, { proposalId: prop.id, status: 'adopted' });
+  const hhId = decided.adopted.records.find(r => r.ref === 'hh').itemId;
+  const firmId = decided.adopted.records.find(r => r.ref === 'firm').itemId;
+  const snap = await app.snapshot(owner);
+  const marked = snap.state.relations.find(r => r.type === 'nipa:consumption');
+  assert.equal(marked.dependency, true);
+  assert.equal(marked.dependencyDirection, 'to-depends-on-from');
+  assert.equal(snap.state.relations.find(r => r.type === 'io:labor-input').dependency, undefined);
+
+  const impact = await app.impact(owner, hhId);
+  const firmEntry = impact.affected.find(a => a.itemId === firmId);
+  assert.ok(firmEntry);
+  assert.equal(firmEntry.via, 'nipa:consumption');
+  assert.equal(firmEntry.dependency, true);
+  assert.equal((await app.impact(owner, firmId)).affected.some(a => a.itemId === hhId), false);
+
+  // A marked relation is not deduplicated into an identical unmarked one.
+  const before = (await app.snapshot(owner)).state.relations.length;
+  const unmarked = await app.createRelation(owner, snap.revision,
+    { from: hhId, to: firmId, type: 'nipa:consumption', framework: 'NIPA' });
+  assert.notEqual(unmarked.id, marked.id);
+  assert.equal((await app.snapshot(owner)).state.relations.length, before + 1);
+});

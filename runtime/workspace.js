@@ -109,9 +109,17 @@ const bundlePlacementInput = z.object({
 export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50),
   framework: z.string().trim().min(1).max(240).optional(),
   conditions: z.string().trim().min(1).max(2000).optional(),
-  basis: z.string().trim().min(1).max(4000).optional()
-}).strict();
-const sameContext = (a,b) => ['framework','conditions','basis'].every(k => a[k] === b[k]);
+  basis: z.string().trim().min(1).max(4000).optional(),
+  // dependency:true marks this relation as a dependency edge for impact
+  // analysis regardless of its (framework) type. Default direction is
+  // `from` depends on `to`, matching the legacy whitelist types;
+  // dependencyDirection 'to-depends-on-from' covers flow-typed relations
+  // whose arrow runs opposite to the dependency.
+  dependency: z.boolean().optional(),
+  dependencyDirection: z.enum(['from-depends-on-to', 'to-depends-on-from']).optional()
+}).strict().refine(r => r.dependencyDirection === undefined || r.dependency === true,
+  { message: 'dependencyDirection requires dependency: true' });
+const sameContext = (a,b) => ['framework','conditions','basis','dependency','dependencyDirection'].every(k => a[k] === b[k]);
 const bundleInput = z.object({
   records: z.array(bundleRecordInput).max(30).optional(),
   updates: z.array(bundleUpdateInput).max(10).optional(),

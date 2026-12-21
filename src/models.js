@@ -992,15 +992,29 @@
     const staleRuns = [];
 
     const incoming = new Map();
-    const push = (target, itemId, via) => {
+    const push = (target, itemId, via, dependency = false) => {
       if (!target || !itemId || target === itemId) return;
       if (!incoming.has(target)) incoming.set(target, []);
-      incoming.get(target).push({ itemId, via });
+      incoming.get(target).push({ itemId, via, dependency });
     };
 
     for (const r of state.relations || []) {
-      if (['依据', '依赖', '计算依赖（确切版本见结果）', '模型计算结果', '运行依赖', '借用模型', '输入依赖'].includes(r.type)) {
+      if (r.dependency === undefined &&
+          ['依据', '依赖', '计算依赖（确切版本见结果）', '模型计算结果', '运行依赖', '借用模型', '输入依赖'].includes(r.type)) {
+        // Legacy whitelist: the relation direction itself is the dependency
+        // direction, i.e. `from` depends on `to`. An explicit dependency
+        // mark (true or false) overrides this type-based inference.
         push(r.to, r.from, r.type);
+      } else if (r.dependency === true) {
+        // Dependency is a property of the relation, not its type: a
+        // framework-typed relation (e.g. nipa:consumption) joins impact
+        // analysis only when explicitly marked. Default direction matches
+        // the whitelist (`from` depends on `to`); flow-typed relations whose
+        // arrow points from the depended-upon record to the dependent one
+        // (household --consumption--> firm, where the firm depends on the
+        // household) declare dependencyDirection 'to-depends-on-from'.
+        if (r.dependencyDirection === 'to-depends-on-from') push(r.from, r.to, r.type, true);
+        else push(r.to, r.from, r.type, true);
       }
     }
     for (const item of state.items || []) {
@@ -1036,6 +1050,7 @@
           title: latest.title,
           kind: target.kind,
           via: edge.via,
+          ...(edge.dependency ? { dependency: true } : {}),
           fromItemId: src,
           payloadType: latest.payload?.type || null
         };
