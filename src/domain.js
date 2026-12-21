@@ -83,10 +83,10 @@ function validateBundleProposal(p, x, it, ver, si) {
   if(p.status!=='open'&&(!strings(p.decidedAt,p.decidedBy)))throw Error('复合贡献决定信息无效。');
   const b=p.bundle;
   if(!b||typeof b!=='object'||Array.isArray(b))throw Error('复合贡献缺少 bundle 内容。');
-  const records=b.records??[],updates=b.updates??[],relations=b.relations??[],placements=b.placements??[],partLinks=b.partLinks??[],checks=b.checks??[];
-  if(!Array.isArray(records)||!Array.isArray(updates)||!Array.isArray(relations)||!Array.isArray(placements)||!Array.isArray(partLinks)||!Array.isArray(checks))throw Error('复合贡献字段须为数组。');
-  if(records.length>30||updates.length>10||relations.length>60||placements.length>30||partLinks.length>60||checks.length>20)throw Error('复合贡献超出数量上限。');
-  if(!records.length&&!updates.length&&!relations.length&&!placements.length&&!partLinks.length)throw Error('复合贡献至少包含一项新建记录、更新、关系、结构归位或分区连边。');
+  const records=b.records??[],updates=b.updates??[],relations=b.relations??[],relationUpdates=b.relationUpdates??[],placements=b.placements??[],partLinks=b.partLinks??[],checks=b.checks??[];
+  if(!Array.isArray(records)||!Array.isArray(updates)||!Array.isArray(relations)||!Array.isArray(relationUpdates)||!Array.isArray(placements)||!Array.isArray(partLinks)||!Array.isArray(checks))throw Error('复合贡献字段须为数组。');
+  if(records.length>30||updates.length>10||relations.length>60||relationUpdates.length>60||placements.length>30||partLinks.length>60||checks.length>20)throw Error('复合贡献超出数量上限。');
+  if(!records.length&&!updates.length&&!relations.length&&!relationUpdates.length&&!placements.length&&!partLinks.length)throw Error('复合贡献至少包含一项新建记录、更新、关系、关系更新、结构归位或分区连边。');
   const refs=new Set();
   for(const r of records){
     if(!r||typeof r!=='object'||!Object.hasOwn(kinds,r.kind)||!strings(r.title,r.body)||!r.title.trim()||r.title.length>160||r.body.length>50000)throw Error('复合贡献的新建记录无效。');
@@ -116,6 +116,29 @@ function validateBundleProposal(p, x, it, ver, si) {
     if(!hasRef(rel.from)||!hasRef(rel.to))throw Error('复合贡献的关系端点无效。');
     if(rel.from===rel.to&&!hasSelfLoopContext(rel))throw Error('自环关系需提供非空的 conditions 或 basis 说明内部循环机制。');
   }
+  const seenRelationUpdates=new Set();
+  for(const upd of relationUpdates){
+    if(!upd||typeof upd!=='object'||!strings(upd.relationId)||seenRelationUpdates.has(upd.relationId))throw Error('复合贡献的关系更新目标无效或重复。');
+    seenRelationUpdates.add(upd.relationId);
+    const target=x.relations.find(r=>r.id===upd.relationId);
+    if(!target)throw Error('复合贡献的关系更新目标不存在。');
+    for(const patch of [upd.base,upd.set]){
+      if(patch===undefined)continue;
+      if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('复合贡献的关系更新补丁无效。');
+      for(const [key,value] of Object.entries(patch)){
+        if(!['framework','conditions','basis','dependency','dependencyDirection'].includes(key))throw Error('复合贡献的关系更新字段无效：'+key);
+        if(value===null)continue;
+        validateContext({[key]:value,...(key==='dependencyDirection'?{dependency:true}:{})});
+      }
+    }
+    if(!upd.set||!Object.keys(upd.set).length)throw Error('复合贡献的关系更新至少改变一个上下文。');
+    if(p.status==='open'){
+      const next={...target};
+      for(const [key,value] of Object.entries(upd.set)){if(value===null)delete next[key];else next[key]=value;}
+      validateContext(next);
+      if(next.from===next.to&&!hasSelfLoopContext(next))throw Error('自环关系需提供非空的 conditions 或 basis 说明内部循环机制。');
+    }
+  }
   for(const pl of placements){
     if(!pl||typeof pl!=='object'||!strings(pl.partId,pl.member)||!pl.partId.trim()||pl.partId.length>120||!hasRef(pl.member))throw Error('复合贡献的结构归位无效。');
     if(pl.partName!==undefined&&(typeof pl.partName!=='string'||pl.partName.length>120))throw Error('复合贡献的部分名称无效。');
@@ -132,6 +155,7 @@ function validateBundleProposal(p, x, it, ver, si) {
     if(p.status!=='adopted'||!p.adopted||typeof p.adopted!=='object')throw Error('复合贡献的 adopted 摘要仅允许出现在已采用提案中。');
     for(const rec of p.adopted.records||[])if(!ver(rec.itemId,rec.versionId))throw Error('复合贡献 adopted.records 引用无效。');
     for(const upd of p.adopted.updates||[])if(!ver(upd.itemId,upd.base)||!ver(upd.itemId,upd.next))throw Error('复合贡献 adopted.updates 引用无效。');
+    for(const upd of p.adopted.relationUpdates||[])if(!x.relations.some(r=>r.id===upd.relationId))throw Error('复合贡献 adopted.relationUpdates 引用无效。');
   }
 }
 

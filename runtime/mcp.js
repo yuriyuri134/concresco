@@ -125,6 +125,7 @@ export function createMcpServer(app, profile='full') {
             updates: '0..10 version updates to existing adopted records ({ itemId, base, title, body, payload?, composition?, journey?, citations? })',
             relations: '0..60 explicit relations ({ from, to, type, framework?, conditions?, basis?, dependency?, dependencyDirection? }); self-loops (from===to) allowed only with non-empty conditions or basis; dependency:true makes the relation a dependency edge for impact analysis whatever its framework type (default: from depends on to; dependencyDirection "to-depends-on-from" when the type arrow runs opposite, e.g. a consumption flow); endpoints may reference existing item IDs or local record ref (bare or ref:<alias>)',
             placements: '0..30 structure placements ({ partId, partName?, partNote?, member, entry? }); creates new part when partName is supplied',
+            relationUpdates: '0..60 context patches to existing relations ({ relationId, base?, set }) — set may change framework/conditions/basis/dependency/dependencyDirection (null clears a field) without creating a parallel duplicate edge; optional base pins the context seen (null = absent) and adoption conflicts if it changed',
             partLinks: '0..60 directed acyclic structure navigation edges ({ parentPartId, childPartId }); deduplicates and rejects cycles',
             checks: '0..20 pre-registered cold-entry acceptance questions'
           }
@@ -212,6 +213,7 @@ export function createMcpServer(app, profile='full') {
                   records: p.bundle.records?.length ?? 0,
                   updates: p.bundle.updates?.length ?? 0,
                   relations: p.bundle.relations?.length ?? 0,
+                  relationUpdates: p.bundle.relationUpdates?.length ?? 0,
                   placements: p.bundle.placements?.length ?? 0,
                   checks: p.bundle.checks?.length ?? 0
                 }
@@ -309,7 +311,7 @@ export function createMcpServer(app, profile='full') {
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
   tool('concresco_revise_record', 'Append an immutable branch version to a record without changing adopted space pointers.',
     revisionInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reviseRecord(revision, data));
-  tool('concresco_propose', 'Propose either a single-record candidate (itemId, base, title, body, optional payload/composition/epistemic/journey/citations) OR an atomic bundle candidate (bundle: { records?, updates?, relations?, placements?, partLinks?, checks? }) without adopting it. In bundle mode, new records can declare a local ref alias referenced by relations, placements, composition, or payload refs (bare alias or "ref:<alias>"). Self-loop relations (from===to) require non-empty conditions or basis. partLinks adds acyclic parent->child navigation edges between parts. Numeric table cells accept null for explicit missing values plus optional table.meta ({ source, edition, coverage, missingNotes, nonAdditive, units }).',
+  tool('concresco_propose', 'Propose either a single-record candidate (itemId, base, title, body, optional payload/composition/epistemic/journey/citations) OR an atomic bundle candidate (bundle: { records?, updates?, relations?, relationUpdates?, placements?, partLinks?, checks? }) without adopting it. In bundle mode, new records can declare a local ref alias referenced by relations, placements, composition, or payload refs (bare alias or "ref:<alias>"). Self-loop relations (from===to) require non-empty conditions or basis. relationUpdates patches the context (framework/conditions/basis/dependency/dependencyDirection, null clears) of existing relations in place on adoption, so marking an existing relation does not create a parallel duplicate edge; optional base pins the seen context and conflicts if it changed. partLinks adds acyclic parent->child navigation edges between parts. Numeric table cells accept null for explicit missing values plus optional table.meta ({ source, edition, coverage, missingNotes, nonAdditive, units }).',
     proposalInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.propose(revision, data));
   tool('concresco_create_space', 'Create an independent space with initial structure.',
     spaceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createSpace(revision, data));
