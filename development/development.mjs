@@ -23,12 +23,14 @@ const editablePaths = new Set([
   'tests/browser.test.mjs','tests/data-table.test.mjs','tests/git.test.mjs','tests/journey.mjs','tests/models.test.mjs','tests/workspace.test.mjs'
 ]);
 const metadata = ['AGENTS.md', 'package.json'];
+// Required by npm test, never exposed through the source editor or copied to a release.
+const suiteFiles = ['development/development.mjs', 'development/development.test.mjs'];
 const prefix = 'concresco_dev_';
 const specs = {
   capabilities: ['Show development identity, editable files, source and release versions.', {}],
   search: ['Literal source search with line numbers. Pages of 50 matches.', {query:z.string().min(1).max(200), ...page}],
   read: ['Read source with SHA-256. Offset counts UTF-16 units.', {path, ...page}],
-  write: ['Replace one tracked UTF-8 source file if its SHA-256 matches.', {path, expectedSha256:revision, content:z.string().max(maxSize)}],
+  write: ['Replace one tracked UTF-8 source file if source version and SHA-256 match.', {version:revision, path, expectedSha256:revision, content:z.string().max(maxSize)}],
   status: ['Git HEAD and scoped working tree status.', {}],
   diff: ['Diff one source file against HEAD. Offset counts UTF-16 units.', {path, ...page}],
   test: ['Run the fixed offline project tests for this source version.', {version:revision}],
@@ -99,8 +101,10 @@ function runIsolated(config, operation, files) {
     '--tmpfs=/project/dist:rw,nosuid,nodev,size=16m,mode=1777',
     '--env','HOME=/tmp',config.image,'npm','--ignore-scripts','--offline',
     ...(operation==='test'?['test']:['run','build'])];
-  stage(folder, files);
   try {
+    stage(folder, files);
+    mkdirSync(join(folder,'node_modules'));
+    mkdirSync(join(folder,'dist'));
     const output = execFileSync(config.docker,args,{encoding:'utf8',windowsHide:true,
       stdio:['ignore','pipe','pipe'],timeout:90000,maxBuffer:512*1024});
     return {passed:true, tests:Number(output.match(/(?:pass|passed) (\d+)/)?.[1]) || undefined};
@@ -157,10 +161,11 @@ export function createDevelopment(config, credential) {
       check(editable.includes(name),'read_only');
       check(!args.content.includes('\0') && Buffer.byteLength(args.content)<=maxSize &&
         Buffer.from(args.content).toString()===args.content,'invalid_content');
+      check(snapshot(root,names).version===args.version,'stale_source');
       const before = readSource(root,name);
       check(sha(before)===args.expectedSha256,'stale_file');
       replace(join(root,name),args.content);
-      return {path:name,sha256:sha(args.content)};
+      return {path:name,sha256:sha(args.content),version:snapshot(root,names).version};
     }
     if (op==='diff') {
       readSource(root,name);
@@ -178,7 +183,9 @@ export function createDevelopment(config, credential) {
     }
     const {files, version} = snapshot(root,names);
     const receipt = join(state, version+'.json');
-    const gates = existsSync(receipt) ? JSON.parse(readFileSync(receipt,'utf8')) : {};
+    const suite = snapshot(root,suiteFiles);
+    const saved = existsSync(receipt) ? JSON.parse(readFileSync(receipt,'utf8')) : {};
+    const gates = saved.suite===suite.version ? saved : {};
     if (op==='capabilities') return {actor:config.actor,version,editable,readOnly:metadata,...active,gates};
     if (op==='search') {
       const matches=[];
@@ -197,9 +204,11 @@ export function createDevelopment(config, credential) {
     check(readSource(root,'package.json')===readSource(config.studio,'package.json'),'manifest_changed');
     if (op==='test' || op==='build') {
       if(op==='build') check(gates.test,'test_required');
-      const result = runIsolated(config,op,files);
+      // Invalidate previous success even if staging or process startup fails.
+      replace(receipt,JSON.stringify({suite:suite.version,test:op==='build'}));
+      const result = runIsolated(config,op,op==='test' ? [...files,...suite.files] : files);
       const updated = op==='test'?{test:result.passed}:{test:true,build:result.passed};
-      replace(receipt,JSON.stringify(updated));
+      replace(receipt,JSON.stringify({suite:suite.version,...updated}));
       return {version,...result};
     }
     check(op==='deploy' && gates.test && gates.build,'checks_required');

@@ -21,12 +21,22 @@ function decodeParam(value) {
   }
 }
 
-export function createMcpServer(app) {
+// Explicitly opt new tools in. A Self client may suggest changes but cannot decide them.
+const selfTools = new Set([
+  'concresco_workspace_overview', 'concresco_workspace_history', 'concresco_list_journeys',
+  'concresco_search', 'concresco_read_space', 'concresco_read_record', 'concresco_list_relations',
+  'concresco_list_responses', 'concresco_compare_contribution', 'concresco_propose',
+  'concresco_evaluate_model', 'concresco_list_bridges', 'concresco_impact_analysis'
+]);
+
+export function createMcpServer(app, profile='full') {
+  if(!['full','self'].includes(profile)) throw Error('Unknown MCP profile');
   const server = new McpServer({ name: 'Concresco', version: '0.4.0' });
   function resource(uri, data) {
     return { contents: [{ uri: uri.href, mimeType: json, text: JSON.stringify(data) }] };
   }
   function tool(name, description, inputSchema, readOnlyHint, action) {
+    if(profile==='self' && !selfTools.has(name)) return;
     server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint, destructiveHint: false } },
       async input => {
         try {
@@ -283,5 +293,5 @@ export function createMcpServer(app) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const workspace = connectWorkspace(process.env);
-  serveStdio(() => createMcpServer(workspace));
+  serveStdio(() => createMcpServer(workspace, process.env.CONCRESCO_MCP_PROFILE));
 }

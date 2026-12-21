@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createDevelopment } from './development.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -21,7 +23,7 @@ const metadataFiles = ['AGENTS.md', 'package.json'];
 
 test('development editablePaths all exist in the workspace', () => {
   const devSrc = readFileSync(join(repoRoot, 'development/development.mjs'), 'utf8');
-  for (const rel of [...trackedSourceFiles, ...metadataFiles]) {
+  for (const rel of [...trackedSourceFiles, ...metadataFiles, 'development/development.mjs', 'development/development.test.mjs']) {
     assert.ok(existsSync(join(repoRoot, rel)), `Missing file on disk: ${rel}`);
     if (trackedSourceFiles.includes(rel)) {
       assert.ok(devSrc.includes(`'${rel}'`), `development.mjs missing editablePath: ${rel}`);
@@ -29,7 +31,7 @@ test('development editablePaths all exist in the workspace', () => {
   }
 });
 
-test('the independent development boundary rejects business credentials, extra parameters and unsafe paths', t => {
+test('the independent development boundary rejects business credentials, extra parameters and unsafe paths', async t => {
   const work = mkdtempSync(join(tmpdir(), 'concresco-dev-repo-'));
   const state = mkdtempSync(join(tmpdir(), 'concresco-dev-state-'));
   t.after(() => {
@@ -37,7 +39,7 @@ test('the independent development boundary rejects business credentials, extra p
     rmSync(state, { recursive: true, force: true });
   });
 
-  for (const rel of [...trackedSourceFiles, ...metadataFiles]) {
+  for (const rel of [...trackedSourceFiles, ...metadataFiles, 'development/development.mjs', 'development/development.test.mjs']) {
     const dest = join(work, rel);
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, `// placeholder ${rel}\n`);
@@ -64,11 +66,35 @@ test('the independent development boundary rejects business credentials, extra p
   const path = 'src/studio.js';
   const before = call('concresco_dev_read', { path }).structuredContent;
   assert.ok(before.sha256);
-  const write = call('concresco_dev_write', { path, expectedSha256: '0'.repeat(64), content: 'discard' });
+  const { version } = call('concresco_dev_capabilities').structuredContent;
+  const write = call('concresco_dev_write', { version, path, expectedSha256: '0'.repeat(64), content: 'discard' });
   assert.equal(write.content[0].text, 'stale_file');
   assert.equal(call('concresco_dev_read', { path }).structuredContent.sha256, before.sha256);
   assert.equal(call('concresco_dev_rollback', { expectedActive: '1'.repeat(64) }).content[0].text, 'stale_release');
+  const client = new Client({name:'test-dev',version:'1'});
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command:process.execPath, cwd:repoRoot,
+    args:['--input-type=module','-e',`
+      import { serveDevelopment } from './development/development.mjs';
+      await serveDevelopment(JSON.parse(process.env.TEST_DEV_CONFIG),process.env.TEST_DEV_KEY);
+    `],
+    env:{ TEST_DEV_CONFIG:JSON.stringify({...config,studio:work}), TEST_DEV_KEY:secret }
+  }));
+  const invoke=(op,args={})=>client.callTool({name:'concresco_dev_'+op,arguments:args});
+  const listed=(await client.listTools()).tools;
+  assert.equal(listed.length,10);
+  assert.ok(listed.find(t=>t.name==='concresco_dev_write').inputSchema.required.includes('version'));
+  assert.equal((await invoke('capabilities')).structuredContent.version,version);
+  const edit={path, version, expectedSha256:before.sha256, content:'// changed via stdio\n'};
+  const changed=(await invoke('write',edit)).structuredContent;
+  assert.notEqual(changed.version,version);
+  assert.match((await invoke('diff',{path})).structuredContent.text,/changed via stdio/);
+  assert.equal((await invoke('write',{...edit,expectedSha256:changed.sha256})).content[0].text,'stale_source');
+  assert.equal((await invoke('build',{version:changed.version})).content[0].text,'test_required');
+  assert.equal((await invoke('read',{path:'development/development.mjs'})).content[0].text,'path_denied');
   writeFileSync(join(state, 'developer.sha256'), 'revoked');
+  assert.equal((await invoke('status')).content[0].text,'forbidden');
   assert.equal(call('concresco_dev_status').content[0].text, 'forbidden');
   const audit = readFileSync(join(state, 'operations.jsonl'), 'utf8');
   assert.ok(!audit.includes(secret) && !audit.includes('discard'));

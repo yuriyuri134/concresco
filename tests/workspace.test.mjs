@@ -143,9 +143,22 @@ test('HTTP, CLI and both MCP transports share identity, permissions and the pers
     env: { CONCRESCO_URL: runtime.origin, CONCRESCO_TOKEN: proposalToken }
   });
   await stdioClient.connect(stdio);
+  const self = new Client({name:'test-self',version:'1'});
+  t.after(()=>self.close());
+  await self.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL('../runtime/mcp.js', import.meta.url))],
+    env:{CONCRESCO_URL:runtime.origin, CONCRESCO_TOKEN:proposalToken, CONCRESCO_MCP_PROFILE:'self'}
+  }));
+  const catalog=(await self.listTools()).tools;
+  assert.equal(catalog.length,13);
+  assert.deepEqual(catalog.filter(t=>!t.annotations.readOnlyHint).map(t=>t.name),['concresco_propose']);
+  assert.ok(catalog.find(t=>t.name==='concresco_propose').inputSchema.properties.bundle);
+  assert.ok(catalog.some(t=>t.name==='concresco_evaluate_model'));
+  assert.ok(!(await self.callTool({name:'concresco_impact_analysis',arguments:{id:created.id}})).isError);
+  assert.ok(!(await self.callTool({name:'concresco_list_bridges',arguments:{}})).isError);
   const record = await stdioClient.callTool({ name: 'concresco_read_record', arguments: { id: created.id } });
   assert.equal(record.structuredContent.record.versions[0].title, mainRecord.title);
-  const proposal = await stdioClient.callTool({
+  const proposal = await self.callTool({
     name: 'concresco_propose', arguments: {
       revision: created.revision, itemId: 'product', spaceId: 'concresco', base: 'product-v1',
       title: 'Candidate from an independent process', body: 'A reviewable change.', reason: 'Acceptance test'
