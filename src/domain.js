@@ -109,6 +109,7 @@ function validateBundleProposal(p, x, it, ver, si) {
     if(it(u.itemId).kind==='dataset'&&u.payload?.type!=='table')throw Error('复合贡献中的数据表更新缺少原生表示。');
   }
   for(const rel of relations){
+    validateContext(rel);
     if(!rel||typeof rel!=='object'||!strings(rel.from,rel.to,rel.type)||!rel.type.trim()||rel.type.length>50)throw Error('复合贡献的关系格式无效。');
     if(!hasRef(rel.from)||!hasRef(rel.to)||rel.from===rel.to)throw Error('复合贡献的关系端点无效或指向自身。');
   }
@@ -162,7 +163,7 @@ function validate(x){
         !text.startsWith(a.quote,a.start))throw Error('回应引文与目标版本的原文不一致。');
    }
  }
- for(const r of x.relations){if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
+ for(const r of x.relations){validateContext(r);if(!strings(r.id,r.type)||!it(r.from)||!it(r.to)||r.from===r.to)throw Error('关系引用无效。')}
  for(const p of x.proposals){if(p.kind==='bundle'){validateBundleProposal(p,x,it,ver,si);continue;}if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
  for(const p of x.proposals){
    if(p.kind==='bundle'||p.citations===undefined)continue;
@@ -320,3 +321,8 @@ function reviewIndex(state,space){
 
 globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
 })();
+function validateContext(r){
+ for(const [key,max] of [['framework',240],['conditions',2000],['basis',4000]]){
+  if(r?.[key]!==undefined && (typeof r[key]!=='string'||!r[key].trim()||r[key].length>max))throw Error('Invalid relation '+key);
+ }
+}

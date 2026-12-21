@@ -83,7 +83,12 @@ const bundlePlacementInput = z.object({
   member: id,
   entry: z.boolean().optional()
 }).strict();
-export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50) }).strict();
+export const relationInput = z.object({ from: id, to: id, type: z.string().trim().min(1).max(50),
+  framework: z.string().trim().min(1).max(240).optional(),
+  conditions: z.string().trim().min(1).max(2000).optional(),
+  basis: z.string().trim().min(1).max(4000).optional()
+}).strict();
+const sameContext = (a,b) => ['framework','conditions','basis'].every(k => a[k] === b[k]);
 const bundleInput = z.object({
   records: z.array(bundleRecordInput).max(30).optional(),
   updates: z.array(bundleUpdateInput).max(10).optional(),
@@ -502,12 +507,12 @@ function materializeBundle(state, space, proposal, actor) {
     find(state.items, from);
     find(state.items, to);
     if (from === to) throw new WorkspaceError(422, 'invalid_relation', 'A relation must connect two distinct records.');
-    const existing = state.relations.find(r => r.from === from && r.to === to && r.type === rel.type);
+    const existing = state.relations.find(r => r.from === from && r.to === to && r.type === rel.type && sameContext(r,rel));
     if (existing) {
       relationIds.push(existing.id);
     } else {
       const relationId = randomUUID();
-      state.relations.push({ id: relationId, from, to, type: rel.type });
+      state.relations.push({ id: relationId, ...rel, from, to });
       relationIds.push(relationId);
     }
   }
@@ -727,7 +732,24 @@ export function createWorkspace(store, { publications } = {}) {
         });
         return version ? [{ id: item.id, kind: item.kind, versionId: version.id, title: version.title }] : [];
       });
-      return { revision, total: records.length, records: records.slice(0, 50) };
+      // A local ref only has meaning inside its proposal. Never mint record IDs here.
+      const candidates = [];
+      const items = new Map(state.items.map(item => [item.id,item]));
+      for (const p of state.proposals) {
+        if (p.status !== 'open') continue;
+        const bundle = p.kind === 'bundle';
+        const version = bundle ? null : items.get(p.itemId)?.versions.find(v => v.id === p.next);
+        const content = bundle ? p.bundle : version;
+        const haystack = [p.id,p.spaceId,p.title,p.reason,p.itemId,JSON.stringify(content)].join(' ').toLocaleLowerCase();
+        if (!terms.every(term => haystack.includes(term))) continue;
+        candidates.push({ proposalId:p.id, spaceId:p.spaceId, status:p.status,
+          kind:bundle ? 'bundle' : 'version', title:p.title ?? version?.title,
+          ...(bundle ? { records:(p.bundle.records ?? []).map(({ref,title})=>({ref,title})),
+            updates:(p.bundle.updates ?? []).map(({itemId,title})=>({itemId,title})) }
+          : {itemId:p.itemId,versionId:p.next}) });
+      }
+      return { revision, total: records.length, records: records.slice(0, 50),
+        candidateTotal:candidates.length, candidates:candidates.slice(0,50) };
     },
     async browserSave(actor, base, nextState) {
       return write(actor, 'edit-workspace', base, 'workspace.edit', current => {
@@ -811,16 +833,16 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async createRelation(actor, base, data) {
       return write(actor, 'write', base, 'relation.create', state => {
-        const { from, to, type } = parse(relationInput, data);
+        const { from, to, type, ...context } = parse(relationInput, data);
         find(state.items, from);
         find(state.items, to);
         if (from === to) throw new WorkspaceError(422, 'invalid_relation', 'A relation must connect two distinct records.');
-        const existing = state.relations.find(r => r.from === from && r.to === to && r.type === type);
-        if (existing) return { state, skip: true, result: { id: existing.id, from, to, type } };
+        const existing = state.relations.find(r => r.from === from && r.to === to && r.type === type && sameContext(r,context));
+        if (existing) return { state, skip: true, result: { id: existing.id, from, to, type, ...context } };
         const relationId = randomUUID();
-        state.relations.push({ id: relationId, from, to, type });
+        state.relations.push({ id: relationId, from, to, type, ...context });
         appendEvent(state, actor, '建立关系「' + from + '」—' + type + '→「' + to + '」', null);
-        return { state, result: { id: relationId, from, to, type } };
+        return { state, result: { id: relationId, from, to, type, ...context } };
       });
     },
     async runCalculation(actor, base, data) {

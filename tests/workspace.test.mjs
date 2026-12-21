@@ -858,7 +858,7 @@ test('MCP atomic proposal bundles materialize records, nullable tables, relation
         }
       ],
       relations: [
-        { from: 're', to: 'econ-data', type: '数据来源' },
+        { from: 're', to: 'econ-data', framework:'NAICS', conditions:'2025 only', basis:'BEA-unique-probe', type: '数据来源' },
         { from: 'ref:mining', to: 'econ-data', type: '数据来源' },
         { from: 'agri', to: 'economy', type: '属于经济体' }
       ],
@@ -882,6 +882,10 @@ test('MCP atomic proposal bundles materialize records, nullable tables, relation
   assert.equal(prop.status, 'open');
   assert.deepEqual(prop.counts, { records: 3, updates: 1, relations: 3, placements: 3, checks: 2 });
 
+  const hits = (await muse('search',{query:'BEA-unique-probe'})).structuredContent;
+  assert.equal(hits.candidates[0].proposalId, prop.id);
+  assert.equal(hits.candidates[0].records[0].ref,'re');
+  assert.equal(hits.total,0);
   // While open, workspace items, relations, refs, and structure remain completely untouched.
   const whileOpen = await ownerApi.snapshot();
   assert.equal(whileOpen.state.items.length, beforeSnap.state.items.length);
@@ -939,6 +943,10 @@ test('MCP atomic proposal bundles materialize records, nullable tables, relation
   assert.equal(afterAdopt.state.items.length, beforeSnap.state.items.length + 3);
   assert.equal(afterAdopt.state.relations.length, beforeSnap.state.relations.length + 3);
   const reId = adoptedRes.adopted.records.find(r => r.ref === 're').itemId;
+  const link = afterAdopt.state.relations.find(r=>r.from===reId && r.basis==='BEA-unique-probe');
+  assert.equal(link.framework,'NAICS');
+  assert.equal(link.conditions,'2025 only');
+  assert.equal((await muse('search',{query:'BEA-unique-probe'})).structuredContent.candidateTotal,0);
   const miningId = adoptedRes.adopted.records.find(r => r.ref === 'mining').itemId;
   const headParts = econSpace.structure.revisions.find(r => r.id === econSpace.structure.head).parts;
   assert.ok(headParts.find(pt => pt.id === 'econ-scope').members.includes(reId));
