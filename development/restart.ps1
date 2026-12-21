@@ -18,8 +18,22 @@ for ($attempt=0;$attempt -lt 30;$attempt++) {
 }
 if (!$newListener -or $newListener.LocalAddress -ne '127.0.0.1') {throw 'start failed'}
 $origin='http://127.0.0.1:8011'
-$index=Invoke-WebRequest -UseBasicParsing "$origin/" -SessionVariable session -TimeoutSec 4
-$studio=Invoke-WebRequest -UseBasicParsing "$origin/studio.html" -TimeoutSec 4
-$snap=Invoke-RestMethod "$origin/api/v1/workspace" -WebSession $session -TimeoutSec 5
-if (!$snap.revision -or !$studio.Content.Contains('src/studio.js') -or !$index.Content.Contains('src/app.js')) {throw 'invalid release'}
-if (!(Invoke-RestMethod http://127.0.0.1:8012/health -TimeoutSec 4).upstreamReachable) {throw 'gateway unavailable'}
+$check = @'
+const origin = 'http://127.0.0.1:8011';
+const idx = await fetch(origin + '/');
+const html = await idx.text();
+if (!idx.ok || !html.includes('src/app.js')) throw new Error('invalid index');
+const setCookie = idx.headers.get('set-cookie') || '';
+const cookie = setCookie.split(';')[0];
+const studio = await (await fetch(origin + '/studio.html')).text();
+if (!studio.includes('src/studio.js')) throw new Error('invalid studio');
+const wsRes = await fetch(origin + '/api/v1/workspace', { headers: cookie ? { Cookie: cookie } : {} });
+if (!wsRes.ok) throw new Error('workspace HTTP ' + wsRes.status);
+const snap = await wsRes.json();
+if (!snap.revision) throw new Error('missing revision');
+const gw = await (await fetch('http://127.0.0.1:8012/health')).json();
+if (!gw.upstreamReachable) throw new Error('gateway unavailable');
+console.log(JSON.stringify({ ok: true, revision: snap.revision, spaces: snap.state.spaces.length, items: snap.state.items.length, upstreamReachable: gw.upstreamReachable }));
+'@ | node --input-type=module
+if ($LASTEXITCODE -ne 0) { throw 'invalid release' }
+Write-Output $check

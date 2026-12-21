@@ -1,4 +1,4 @@
-export function mountSpaceChat({context,request,draft,css}){
+export function mountSpaceChat({context,request,draft,css,onCommit}){
   if(document.getElementById('space-chat-panel'))return
   const style=document.createElement('link')
   style.rel='stylesheet';style.href=css;document.head.append(style)
@@ -7,6 +7,7 @@ export function mountSpaceChat({context,request,draft,css}){
   panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" aria-live="polite"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label> <label title="仅本轮，允许查找、计算、创建分支、保存空间笔记和准备草稿"><input type="checkbox" id="sc-allow">允许空间操作</label><select id="sc-access" aria-label="研究库权限" style="max-width:100%;font-size:12px" disabled><option value="">仅对话与笔记</option><option value="read">读取当前空间</option><option value="write">读写当前空间</option><option value="global">读写整个研究库</option></select><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
   document.body.append(panel)
   const el=s=>panel.querySelector('#sc-'+s), log=el('log'),input=el('input'),status=el('status'),select=el('target')
+  const localRequests=new Set(),synced=new Set()
   let target='here',previous='',seq=0,last='',reply=null,open=false,posting=false,timer,shown,seenScope=''
   const drafts=new Map()
   el('new').onclick=()=>{el('branch').hidden=false;el('branch').querySelector('input').focus()}
@@ -36,6 +37,13 @@ export function mountSpaceChat({context,request,draft,css}){
   }
   el('quote').onclick=()=>{reply=null;el('quote').hidden=true}
   function draw(data,ctx){
+    if(onCommit){
+      const changed=data.rows.filter(r=>localRequests.has(r.inReplyTo||r.id)&&r.status!=='running'&&r.actions?.some(a=>a.saved)&&!synced.has(r.inReplyTo||r.id))
+      if(changed.length){
+        for(const r of changed)synced.add(r.inReplyTo||r.id)
+        Promise.resolve(onCommit()).then(note=>{if(note)status.textContent=note}).catch(()=>{status.textContent='研究库已写入，页面同步失败。请保存当前编辑后刷新。'})
+      }
+    }
     shown=data
     const here=data.local
     const rooms=[['here',here==='main'?'主空间 · 跟随页面':'当前 · '+ctx.label],['main','主空间'],...data.rooms.filter(r=>r.id!=='main'&&(r.id!==here||target===r.id)).map(r=>[r.id,(r.branch?'↳ ':'')+r.label+(r.running?' · 回答中':'')])]
@@ -80,11 +88,37 @@ export function mountSpaceChat({context,request,draft,css}){
       make('div',row.question,a).className='sc-q'
       for(const step of row.actions||[]){
         const d=make('details','',a)
-        const title=({research:(step.saved?'已写入 · ':'研究库 · ')+step.op,note:'保存笔记',find:'查找',compare:'比较',branch:'子空间',draft:'草稿'})[step.name]||'操作'
-        make('summary',(step.status==='done'?'✓ ':step.status==='running'?'… ':'× ')+title+' · '+step.result.slice(0,48),d)
+        const verb=({overview:'概览',read:'读取',search:'检索',table:'查表比较',create:'新增记录',calculate:'计算',history:'历史',impact:'影响',activity:'活动',createActivity:'新建活动',point:'结构点',link:'建立关系',propose:'提交提议',relations:'查看关系',field:'现场',evaluate:'推演',saveRun:'保存运行',reference:'引用',proposals:'提议'})[step.op]||step.op
+        const title=({research:(step.saved?'已写入 · ':'研究库 · ')+verb,note:'保存笔记',find:'查找',compare:'比较',branch:'子空间',draft:'草稿'})[step.name]||'操作'
+        let caption=step.result.slice(0,48)
+        if(step.name==='research'&&step.status==='done'){
+          try{
+            const r=JSON.parse(step.result)
+            caption=r.title||r.message||r.reason||(r.delta!=null?'差值 '+r.delta:r.total!=null?r.total+' 条':r.id||r.revision||'已读取')
+          }catch{}
+        }
+        make('summary',(step.status==='done'?'✓ ':step.status==='running'?'… ':'× ')+title+' · '+caption,d)
         for(const raw of [step.value,step.result]){
           let body=raw;try{body=JSON.stringify(JSON.parse(raw),null,2)}catch{}
           const p=make('pre',body,d);p.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font:12px/1.6 monospace'
+        }
+        if(step.name==='research'&&step.status==='done'){
+          try{
+            const r=JSON.parse(step.result)
+            const link=(label,url)=>{
+              const l=make('a',label,a)
+              l.href=url;l.target='_blank';l.rel='noopener'
+              l.style.cssText='display:inline-block;margin:5px 10px 4px 0;color:#146858;text-decoration:underline;font-size:13px'
+            }
+            if(r.activity)link('打开活动','/?view=activity&id='+encodeURIComponent(r.activity))
+            if(r.id&&step.op==='activity')link('查看活动版本 '+r.revision,'/?view=activity&id='+encodeURIComponent(r.id))
+            if(r.id&&step.op==='point')link('查看结构点','/?view=material&id='+encodeURIComponent(r.id))
+            if(r.space&&r.id&&['read','create','saveRun','calculate'].includes(step.op)){
+              const url=(id,version)=>'/#space='+encodeURIComponent(r.space)+'&record='+encodeURIComponent(id)+'&version='+encodeURIComponent(version||'')
+              link('打开研究记录',url(r.id,r.version))
+              if(r.source?.itemId)link('查看原始依据',url(r.source.itemId,r.source.versionId))
+            }
+          }catch{}
         }
         if(step.record)action(d,'复制记录编号',async()=>{try{await navigator.clipboard.writeText(step.record);status.textContent='已复制记录编号'}catch{status.textContent=step.record}})
         if(step.target)action(d,'进入分支',()=>switchTo(step.target))
@@ -158,6 +192,7 @@ export function mountSpaceChat({context,request,draft,css}){
     try{
       const signature=JSON.stringify([slot,dest,question,delegate,reply?.id,ctx.scope,el('allow').checked,el('access').value])
       if(pending?.signature!==signature)pending={signature,id:crypto.randomUUID()}
+      localRequests.add('dsh-superagent:'+pending.id)
       const data=await request({op:'send',target:dest,requestId:pending.id,allow:el('allow').checked,access:el('access').value,question,scope:ctx.scope,label:ctx.label,source:el('attach').checked?ctx.source:'未附页面',evidence:el('attach').checked?ctx.evidence:'',delegate,origin:delegate?'main':reply?.origin,quote:reply?.id})
       if(data.error)throw Error(data.error)
       pending=null;resetAccess();drafts.delete(slot)

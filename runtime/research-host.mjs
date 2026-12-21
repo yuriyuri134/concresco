@@ -18,7 +18,15 @@ export function researchHost(workspace){
     if(global&&x.space)spaceId=x.space
     const space=state.spaces.find(s=>s.id===spaceId)
     const visible=global?state.spaces:space?[space]:[]
-    if(op==='overview')return {revision,spaces:visible.map(s=>({id:s.id,name:s.name,count:s.refs.length,description:take(s.description)})),current:spaceId}
+    if(op==='overview'){
+      base=revision
+      const ri=globalThis.ConcrescoDomain?.reviewIndex
+      return {revision,spaces:visible.map(s=>({
+        id:s.id,name:s.name,count:s.refs.length,description:take(s.description),
+        openProposals:(state.proposals||[]).filter(p=>p.spaceId===s.id&&p.status==='open').length,
+        affectedCount:ri?ri(state,s).affected.size:0
+      })),current:spaceId}
+    }
     if(op==='bridges'&&global)return workspace.bridges(actor)
     const commit=async(method,data)=>{
       must(write,'本轮只读')
@@ -40,7 +48,7 @@ export function researchHost(workspace){
     const get=k=>{const r=records.find(r=>r.item.id===k);must(r,'该记录不在本空间');return r}
     const describe=({item,v})=>({id:item.id,version:v.id,title:v.title,kind:item.kind,type:v.payload?.type})
     const q=take(x.q,200).toLowerCase().trim()
-    if(['search','read','table','history','relations','proposals','impact','evaluate'].includes(op))base=revision
+    if(['search','proposals'].includes(op))base=revision
     if(op==='search')return {space:space.name,revision,...page(records.filter(({item,v})=>[v.title,v.body,item.id,item.kind,JSON.stringify(v.payload?.columns)].join(' ').toLowerCase().includes(q)).map(describe),x.offset)}
     if(op==='proposals')return page((state.proposals||[]).filter(p=>p.spaceId===spaceId).map(p=>({id:p.id,item:p.itemId,status:p.status,reason:take(p.reason)})),x.offset)
     if(op==='create'){
@@ -57,11 +65,21 @@ export function researchHost(workspace){
       return commit('reference',{spaceId,itemId:id,versionId:ref.versionId})
     }
     const r=get(id),{item,v}=r,ref={itemId:id,versionId:v.id},p=v.payload
+    if(['read','table','history','relations','impact','evaluate'].includes(op))base=revision
     const allowed=new Set(records.map(r=>r.item.id))
     if(op==='read'){
       const o=Number.isSafeInteger(x.offset)&&x.offset>0?x.offset:0
       const body=v.body||''
-      return {...describe(r),body:body.slice(o,o+3200),nextText:o+3200<body.length?o+3200:null,columns:p?.columns,rows:Array.isArray(p?.rows)?page(p.rows,x.rowOffset,12):undefined,model:p?.type!=='table'?p:undefined,revision}
+      const rels=state.relations.filter(e=>(e.from===id||e.to===id)&&allowed.has(e.from)&&allowed.has(e.to))
+      const ri=globalThis.ConcrescoDomain?.reviewIndex
+      const staleRefs=ri?ri(state,space).affected.get(id)||[]:[]
+      const conflictRels=rels.filter(e=>/冲突|矛盾|反驳|争议|conflict|dispute/i.test(e.type||''))
+      const alerts=[
+        ...staleRefs.map(a=>({kind:'stale_basis',...a})),
+        ...conflictRels.map(e=>({kind:'conflict_relation',relationId:e.id,from:e.from,to:e.to,type:e.type}))
+      ]
+      const relationsSummary=rels.slice(0,12).map(e=>({id:e.id,from:e.from,to:e.to,type:e.type,...(e.framework?{framework:e.framework}:{}),...(e.conditions?{conditions:e.conditions}:{}),...(e.basis?{basis:e.basis}:{})}))
+      return {...describe(r),space:spaceId,author:v.author,at:v.at,...(v.epistemic?{epistemic:v.epistemic}:{}),...(alerts.length?{alerts}:{}),...(relationsSummary.length?{relationsSummary}:{}),source:v.replyTo&&{itemId:v.replyTo.itemId,versionId:v.replyTo.versionId,stance:v.replyTo.stance},body:body.slice(o,o+3200),nextText:o+3200<body.length?o+3200:null,columns:p?.columns,rows:Array.isArray(p?.rows)?page(p.rows,x.rowOffset,12):undefined,model:p?.type!=='table'?p:undefined,revision}
     }
     if(op==='table'){
       must(Array.isArray(p?.rows)&&Array.isArray(p.columns),'不是原生数据表')
@@ -87,7 +105,7 @@ export function researchHost(workspace){
     }
     if(op==='link'){
       const to=x.to==='@last'?latest:x.to;get(to)
-      return commit('createRelation',{from:id,to,type:x.type||'依据'})
+      return commit('createRelation',{from:id,to,type:x.type||'依据',...(x.framework?{framework:x.framework}:{}),...(x.conditions?{conditions:x.conditions}:{}),...(x.basis?{basis:x.basis}:{})})
     }
     if(op==='propose')return commit('propose',{spaceId,itemId:id,base:v.id,title:x.title||v.title,body:x.body,reason:x.reason,payload:x.payload??p})
     if(op==='calculate')return commit('runCalculation',{...ref,operation:x.operation||'summary',columns:x.columns,spaceId})

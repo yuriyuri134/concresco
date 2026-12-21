@@ -97,11 +97,30 @@ test('native workspace research scopes, conflict checks, record, link and propos
   const a=await write(create)
   await assert.rejects(stale({...create,title:'过期'}),/版本/)
   const b=await write({...create,title:'后续',source:a.id})
-  assert.equal((await write({op:'read',id:b.id})).body,'观察')
+  const readBack=await write({op:'read',id:b.id})
+  assert.equal(readBack.body,'观察')
+  assert.equal(readBack.source.versionId,a.version)
   await write({op:'link',id:b.id,to:a.id,type:'依据'})
   assert((await write({op:'relations',id:b.id})).total)
   await write({op:'propose',id:b.id,body:'新观察',reason:'修订'})
   assert.equal((await read({op:'read',id:b.id})).body,'观察')
   assert.equal((await read({op:'proposals'})).total,1)
+ }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('fresh reads after mutation with exactly one write per repeated operation',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'cc-replay-'))
+ try{
+  const queries=['activity','point','point','activity']
+  let reads=0,writes=0
+  const host=()=>({instructions:'test',execute:({op})=>op==='point'?{saved:true,id:String(++writes)}:{rev:++reads}})
+  const run=async()=>({thread:'test',text:JSON.stringify(queries.length?{tool:'research',value:JSON.stringify({op:queries.shift()})}:{tool:'answer',value:'完成'})})
+  const chat=createSpaceChat(dir,'test',run,()=>{},host)
+  const msg={op:'send',target:'here',question:'检查活动',scope:'test',requestId:'test-activity-read-02',allow:true,access:'write'}
+  chat(msg);await new Promise(r=>setImmediate(r))
+  const row=chat(msg).rows[0]
+  assert.equal(row.status,'done',row.error)
+  assert.equal(writes,1);assert.equal(reads,2)
+  assert.equal(JSON.parse(row.actions.at(-1).result).rev,2)
  }finally{rmSync(dir,{recursive:true,force:true})}
 })

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import * as z from 'zod/v4';
 import '../src/data-table.js';
 import '../src/models.js';
 import '../src/domain.js';
-import { groups, WorkspaceError } from './store.js';
+import { groups, initialRevision, WorkspaceError } from './store.js';
 import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
 
 const { validate, kinds, initialStructure } = globalThis.ConcrescoDomain;
@@ -21,8 +23,26 @@ const compositionInput=z.object({
   basis:z.array(z.object({itemId:id,versionId:id}).strict()).max(64),
   views:z.array(z.object({itemId:id,mode:z.enum(['part','trend','bars','model','path','compare','balance','exchange','rank'])}).strict()).max(32)
 }).strict().optional();
+export const epistemicInput = z.object({
+  origin: z.enum(['user_input', 'external_tool', 'ai_synthesis', 'async_worker']).optional(),
+  verification: z.enum(['unverified', 'externally_grounded', 'disputed', 'failed_attempt']).optional(),
+  adoption: z.enum(['candidate', 'adopted', 'rejected', 'archived']).optional(),
+  condition: z.string().trim().min(1).max(1000).optional()
+}).strict().optional();
+export function integritySummary(state) {
+  return {
+    items: state.items.length,
+    versions: state.items.reduce((sum, i) => sum + i.versions.length, 0),
+    spaces: state.spaces.length,
+    relations: state.relations.length,
+    proposals: state.proposals.length,
+    openProposals: state.proposals.filter(p => p.status === 'open').length,
+    events: state.events.length
+  };
+}
 export const recordInput = z.object({
   composition:compositionInput,
+  epistemic: epistemicInput,
   kind: z.enum(Object.keys(kinds)), title, body, spaceId: id.optional(), payload: z.unknown().optional(),
   replyTo: z.object({
     itemId: id, versionId: id, stance: z.string().trim().min(1).max(50),
@@ -31,6 +51,7 @@ export const recordInput = z.object({
 }).strict();
 export const revisionInput = z.object({
   composition:compositionInput,
+  epistemic: epistemicInput,
   itemId: id, parent: id, title, body, note: reason.optional(), payload: z.unknown().optional()
 }).strict();
 
@@ -62,7 +83,8 @@ const bundleRecordInput = z.object({
   title,
   body,
   payload: z.unknown().optional(),
-  composition: bundleCompositionInput
+  composition: bundleCompositionInput,
+  epistemic: epistemicInput
 }).strict();
 const bundleUpdateInput = z.object({
   itemId: id,
@@ -71,6 +93,7 @@ const bundleUpdateInput = z.object({
   body,
   payload: z.unknown().optional(),
   composition: bundleCompositionInput,
+  epistemic: epistemicInput,
   journey: journeyInput.optional(),
   citations: z.array(z.object({
     versionId: id, stance: z.string().trim().min(1).max(50), quote: z.string().min(1).max(2000).optional()
@@ -105,6 +128,7 @@ export const proposalInput = z.object({
   base: id.optional(),
   body: body.optional(),
   composition: compositionInput,
+  epistemic: epistemicInput,
   journey: journeyInput.optional(),
   payload: z.unknown().optional(),
   citations: z.array(z.object({
@@ -460,6 +484,7 @@ function materializeBundle(state, space, proposal, actor) {
     const mapped = rec.ref !== undefined ? aliasMap.get(rec.ref) : { itemId: randomUUID(), versionId: randomUUID() };
     const payload = resolvePayloadRefs(rec.payload);
     const composition = resolveComposition(rec.composition);
+    const epistemic = rec.epistemic ? { ...rec.epistemic, adoption: 'adopted' } : undefined;
     state.items.push({
       id: mapped.itemId,
       kind: rec.kind,
@@ -470,6 +495,7 @@ function materializeBundle(state, space, proposal, actor) {
         body: rec.body,
         ...(payload !== undefined ? { payload } : {}),
         ...(composition !== undefined ? { composition } : {}),
+        ...(epistemic !== undefined ? { epistemic } : {}),
         author: proposal.author,
         at: proposal.at
       }]
@@ -484,6 +510,8 @@ function materializeBundle(state, space, proposal, actor) {
     const nextId = randomUUID();
     const payload = upd.payload !== undefined ? resolvePayloadRefs(upd.payload) : baseVer.payload;
     const composition = upd.composition !== undefined ? resolveComposition(upd.composition) : baseVer.composition;
+    const rawEpistemic = upd.epistemic ?? baseVer.epistemic;
+    const epistemic = rawEpistemic ? { ...rawEpistemic, adoption: 'adopted' } : undefined;
     item.versions.push({
       id: nextId,
       parent: upd.base,
@@ -491,6 +519,7 @@ function materializeBundle(state, space, proposal, actor) {
       body: upd.body,
       ...(payload !== undefined ? { payload } : {}),
       ...(composition !== undefined ? { composition } : {}),
+      ...(epistemic !== undefined ? { epistemic } : {}),
       ...(upd.journey ? { journey: upd.journey } : {}),
       note: proposal.reason,
       author: proposal.author,
@@ -629,9 +658,11 @@ function addProposal(state, actor, input, source) {
   const versionId = randomUUID();
   const proposalId = randomUUID();
   const at = isoNow();
+  const epistemic = input.epistemic ? { ...input.epistemic, adoption: input.epistemic.adoption ?? 'candidate' } : undefined;
   item.versions.push({
     id: versionId, parent: input.base, title: input.title, body: input.body, payload: input.payload,
     composition:input.composition??item.versions.find(v=>v.id===input.base)?.composition,
+    ...(epistemic && { epistemic }),
     ...(input.journey && { journey: input.journey }), note: input.reason, author: actor.id, at
   });
   state.proposals.push({
@@ -761,12 +792,12 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async createRecord(actor, base, data) {
       return write(actor, 'write', base, 'record.create', state => {
-        const { kind, title, body, spaceId, payload, replyTo, composition } = parse(recordInput, data);
+        const { kind, title, body, spaceId, payload, replyTo, composition, epistemic } = parse(recordInput, data);
         const space = spaceId ? find(state.spaces, spaceId) : null;
         const recordId = randomUUID();
         const versionId = randomUUID();
         state.items.push({
-          id: recordId, kind, versions: [{ id: versionId, parent: null, title, body, payload, composition, ...(replyTo && { replyTo }), author: actor.id, at: isoNow() }]
+          id: recordId, kind, versions: [{ id: versionId, parent: null, title, body, payload, composition, ...(epistemic && { epistemic }), ...(replyTo && { replyTo }), author: actor.id, at: isoNow() }]
         });
         if (space) space.refs.push({ itemId: recordId, versionId });
         appendEvent(state, actor, '创建记录「' + title + '」', spaceId ?? null);
@@ -775,12 +806,13 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async reviseRecord(actor, base, data) {
       return write(actor, 'write', base, 'record.revise', state => {
-        const { itemId, parent, title, body, note, payload, composition } = parse(revisionInput, data);
+        const { itemId, parent, title, body, note, payload, composition, epistemic } = parse(revisionInput, data);
         const item = find(state.items, itemId);
-        find(item.versions, parent);
+        const parentVer = find(item.versions, parent);
         const versionId = randomUUID();
+        const nextEpistemic = epistemic ?? parentVer.epistemic;
         item.versions.push({
-          id: versionId, parent, title, body, composition:composition??find(item.versions,parent).composition, ...(payload !== undefined ? { payload } : {}),
+          id: versionId, parent, title, body, composition:composition??parentVer.composition, ...(nextEpistemic && { epistemic: nextEpistemic }), ...(payload !== undefined ? { payload } : {}),
           note: note ?? '', author: actor.id, at: isoNow()
         });
         appendEvent(state, actor, '创建分支版本「' + title + '」', null);
@@ -1021,6 +1053,11 @@ export function createWorkspace(store, { publications } = {}) {
           if (ref?.versionId !== p.base) throw new WorkspaceError(409, 'proposal_base_conflict', 'The contribution needs a new base.');
           ref.versionId = p.next;
         }
+        const candidateItem = state.items.find(i => i.id === p.itemId);
+        const candidateVer = candidateItem?.versions.find(v => v.id === p.next);
+        if (candidateVer?.epistemic) {
+          candidateVer.epistemic = { ...candidateVer.epistemic, adoption: status === 'adopted' ? 'adopted' : 'archived' };
+        }
         Object.assign(p, { status, decidedBy: actor.id, decidedAt: isoNow() });
         appendEvent(state, actor, (status === 'adopted' ? '采用' : '保留') + '贡献 ' + proposalId, space.id);
         return { state, result: { id: proposalId, status } };
@@ -1029,14 +1066,23 @@ export function createWorkspace(store, { publications } = {}) {
     async migration(actor, data) {
       requireScope(actor, 'backup');
       const { revision, state } = await store.read();
+      const incoming = normalized(data);
       const { additions, conflicts } = migrationPlan(state, data);
-      return { revision, additions, conflicts };
+      return { revision, additions, conflicts, integritySummary: integritySummary(state), incomingSummary: integritySummary(incoming) };
     },
     async import(actor, base, data) {
-      return write(actor, 'backup', base, 'workspace.import', state => {
+      return write(actor, 'backup', base, 'workspace.import', async state => {
         const { next, additions, conflicts, changed } = migrationPlan(state, data);
         if (conflicts.length) throw new WorkspaceError(409, 'import_conflict', 'Resolve the listed IDs before importing.', conflicts);
-        return { state: next, skip: !changed, result: { additions } };
+        let preImportBackup = null;
+        if (changed && base !== initialRevision) {
+          const backupDir = join(store.directory, 'pre-import-backups');
+          await mkdir(backupDir, { recursive: true, mode: 0o700 });
+          const stamp = isoNow().replace(/[:.]/g, '-');
+          preImportBackup = join(backupDir, `pre-import-${stamp}-${base.slice(0, 8)}.json`);
+          await writeFile(preImportBackup, JSON.stringify({ revision: base, backedUpAt: isoNow(), integritySummary: integritySummary(state), state }, null, 2) + '\n', { mode: 0o600 });
+        }
+        return { state: next, skip: !changed, result: { additions, integritySummary: integritySummary(next), ...(preImportBackup ? { preImportBackup } : {}) } };
       });
     },
     async evaluateModel(actor, data) {

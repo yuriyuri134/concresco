@@ -1585,6 +1585,22 @@ if(workspace.enabled){
 if(workspace.enabled&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)){
   import('./space-panel.js').then(({mountSpaceChat})=>mountSpaceChat({
     css:'/src/space-panel.css',request:b=>workspace.spaceChat(b),
+    async onCommit(){
+      const revision=workspace.revision
+      const ready=()=>!workspace.busy&&!workspace.dirty&&!$('dialog').open&&workspace.revision===revision&&
+        !document.querySelector('main [contenteditable=true]:focus, main textarea:focus, main input:focus')
+      if(ready()){
+        const next=await workspace.previewLatest()
+        if(ready()){
+          workspace.revision=next.revision
+          setWorkspaceState(next.state)
+          return '研究库已更新，已同步到当前页面。'
+        }
+      }
+      newerRevision=true
+      workspaceStatus()
+      return '研究库已更新，保留当前编辑。保存后请刷新。'
+    },
     context(){
       const q=new URLSearchParams(location.hash.slice(1))
       const s=space(q.get('read'))||space(current)

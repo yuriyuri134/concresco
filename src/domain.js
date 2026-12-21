@@ -96,6 +96,7 @@ function validateBundleProposal(p, x, it, ver, si) {
       refs.add(r.ref);
     }
     if(r.payload!==undefined)validatePayload(r.payload);
+    if(r.epistemic!==undefined)validateEpistemic(r.epistemic);
     if(r.kind==='dataset'&&r.payload?.type!=='table')throw Error('复合贡献中的数据表缺少原生表示。');
   }
   const hasRef=raw=>{
@@ -106,6 +107,7 @@ function validateBundleProposal(p, x, it, ver, si) {
   for(const u of updates){
     if(!u||typeof u!=='object'||!strings(u.itemId,u.base,u.title,u.body)||!u.title.trim()||u.title.length>160||u.body.length>50000||!ver(u.itemId,u.base))throw Error('复合贡献的更新目标或基线无效。');
     if(u.payload!==undefined)validatePayload(u.payload);
+    if(u.epistemic!==undefined)validateEpistemic(u.epistemic);
     if(it(u.itemId).kind==='dataset'&&u.payload?.type!=='table')throw Error('复合贡献中的数据表更新缺少原生表示。');
   }
   for(const rel of relations){
@@ -133,7 +135,7 @@ function validate(x){
  if(!x||!['concresco-local-v1','concresco-local-v2','concresco-local-v3'].includes(x.format)||!Array.isArray(x.items)||!Array.isArray(x.spaces)||!Array.isArray(x.proposals)||!Array.isArray(x.relations)||!Array.isArray(x.events))throw Error('不是受支持的 Concresco v0.1–v0.3 数据文件。');
  if(x.items.length>2000||x.spaces.length>500||x.events.length>30000||x.proposals.length>5000||x.relations.length>10000)throw Error('文件超出原型的数据规模限制。');
  const strings=(...args)=>args.every(v=>typeof v==='string');
- const ids=new Set();for(const item of x.items){if(!strings(item.id,item.kind)||!Object.hasOwn(kinds,item.kind)||ids.has(item.id)||!Array.isArray(item.versions)||!item.versions.length||item.versions.length>500)throw Error('记录结构不完整。');ids.add(item.id);const vi=new Set();for(const v of item.versions){if(!strings(v.id,v.title,v.body,v.author,v.at)||vi.has(v.id)||(v.parent!==null&&!vi.has(v.parent)))throw Error('版本结构不完整。');if(v.payload!==undefined)validatePayload(v.payload);if(item.kind==='dataset'&&v.payload?.type!=='table')throw Error('数据表缺少原生表示。');vi.add(v.id)}}
+ const ids=new Set();for(const item of x.items){if(!strings(item.id,item.kind)||!Object.hasOwn(kinds,item.kind)||ids.has(item.id)||!Array.isArray(item.versions)||!item.versions.length||item.versions.length>500)throw Error('记录结构不完整。');ids.add(item.id);const vi=new Set();for(const v of item.versions){if(!strings(v.id,v.title,v.body,v.author,v.at)||vi.has(v.id)||(v.parent!==null&&!vi.has(v.parent)))throw Error('版本结构不完整。');if(v.payload!==undefined)validatePayload(v.payload);if(v.epistemic!==undefined)validateEpistemic(v.epistemic);if(item.kind==='dataset'&&v.payload?.type!=='table')throw Error('数据表缺少原生表示。');vi.add(v.id)}}
  const it=id=>x.items.find(i=>i.id===id);const ver=(id,v)=>it(id)?.versions.some(a=>a.id===v);for(const i of x.items)for(const v of i.versions){const pl=v.payload;const run=pl?.type==='table'?pl.run:undefined;if(run&&!ver(run.input.itemId,run.input.versionId))throw Error('计算结果引用不存在的输入版本。');if(run&&it(run.input.itemId).versions.find(z=>z.id===run.input.versionId).payload?.type!=='table')throw Error('计算输入不是数据表。');if(pl?.type==='run'){if(!ver(pl.modelRef.itemId,pl.modelRef.versionId))throw Error('运行快照引用不存在的模型版本。');for(const ir of pl.inputRefs||[])if(!ver(ir.itemId,ir.versionId))throw Error('运行快照引用不存在的输入版本。');}if(pl?.type==='mapping'){if(pl.modelRef&&!ver(pl.modelRef.itemId,pl.modelRef.versionId))throw Error('跨世界映射引用不存在的模型版本。');if(pl.targetRef&&!ver(pl.targetRef.itemId,pl.targetRef.versionId))throw Error('跨世界映射引用不存在的目标版本。');}}const si=new Set();for(const s of x.spaces){if(!strings(s.id,s.name,s.description,s.createdAt)||si.has(s.id)||!Array.isArray(s.refs)||!['cards','list','network','simulation'].includes(s.view))throw Error('空间结构不完整。');si.add(s.id);const used=new Set();for(const r of s.refs){if(!ver(r.itemId,r.versionId)||used.has(r.itemId))throw Error('空间引用无效。');used.add(r.itemId)}}
 
  // A response is an independent record. Its original citation never follows an adoption pointer.
@@ -325,4 +327,18 @@ function validateContext(r){
  for(const [key,max] of [['framework',240],['conditions',2000],['basis',4000]]){
   if(r?.[key]!==undefined && (typeof r[key]!=='string'||!r[key].trim()||r[key].length>max))throw Error('Invalid relation '+key);
  }
+}
+const EPISTEMIC_ORIGINS=['user_input','external_tool','ai_synthesis','async_worker'];
+const EPISTEMIC_VERIFICATIONS=['unverified','externally_grounded','disputed','failed_attempt'];
+const EPISTEMIC_ADOPTIONS=['candidate','adopted','rejected','archived'];
+function validateEpistemic(e){
+ if(!e||typeof e!=='object'||Array.isArray(e))throw Error('Invalid epistemic metadata');
+ const allowed=['origin','verification','adoption','condition'];
+ for(const k of Object.keys(e)){
+  if(!allowed.includes(k))throw Error('Unknown epistemic field: '+k);
+ }
+ if(e.origin!==undefined&&!EPISTEMIC_ORIGINS.includes(e.origin))throw Error('Invalid epistemic origin');
+ if(e.verification!==undefined&&!EPISTEMIC_VERIFICATIONS.includes(e.verification))throw Error('Invalid epistemic verification');
+ if(e.adoption!==undefined&&!EPISTEMIC_ADOPTIONS.includes(e.adoption))throw Error('Invalid epistemic adoption');
+ if(e.condition!==undefined&&(typeof e.condition!=='string'||!e.condition.trim()||e.condition.length>1000))throw Error('Invalid epistemic condition');
 }

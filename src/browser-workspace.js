@@ -80,6 +80,7 @@
   app.impact = id => request('/impact/' + encodeURIComponent(id));
   app.bridges = () => request('/bridges');
   app.preview = data => request('/migration/preview', { data });
+  app.previewLatest = () => request('/workspace');
   app.head = () => request('/revision');
   app.reference = async (spaceId, itemId, versionId) => {
     await request('/spaces/references', { revision: app.revision, data: { spaceId, itemId, versionId } });

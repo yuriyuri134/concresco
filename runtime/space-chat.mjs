@@ -110,7 +110,7 @@ export function createSpaceChat(folder,product,run=converse,onBusy=()=>{},host){
         let input
         if(tool==='research'){try{input=JSON.parse(value)}catch{}}
         const token=key(row.id,tool,input&&typeof input==='object'?Object.entries(input).sort(([a],[b])=>a.localeCompare(b)):value)
-        const prior=actions.find(a=>a.id===token)
+        const prior=actions.find(a=>a.id===token&&(tool!=='research'||a.saved))
         let a=prior
         if(!a){
           a={id:token,name:tool,status:'done',value}

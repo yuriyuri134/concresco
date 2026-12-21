@@ -128,6 +128,12 @@ export function createMcpServer(app, profile='full') {
             checks: '0..20 pre-registered cold-entry acceptance questions'
           }
         },
+        epistemic: {
+          origin: ['user_input', 'external_tool', 'ai_synthesis', 'async_worker'],
+          verification: ['unverified', 'externally_grounded', 'disputed', 'failed_attempt'],
+          adoption: ['candidate', 'adopted', 'rejected', 'archived'],
+          condition: 'optional string (1..1000 chars); preserved across adoption decisions'
+        },
         calculations: { engine: 'concresco-table-v1', operations: ['summary', 'multiplier'] },
         modelEngines: ['state-model', 'boundary-model', 'constraint-flow', 'formula-model', 'query-tool'],
         scopes: allScopes
