@@ -149,8 +149,8 @@ function run(config,root,dir,files,head,a){
 }
 function execute(config,cap,key,a){
  const base=join(resolve(config.state),'labs-v1')
- const actor=config.actor==='Muse'?'muse':config.actor==='Gemini'?'gemini':'chatgpt'
- check(actor==='muse'||actor==='gemini'||config.actor==='Concresco Self Developer','identity')
+ const actor=config.actor==='Muse'?'muse':config.actor==='Gemini'?'gemini':config.actor==='Google AI Studio'?'aistudio':'chatgpt'
+ check(actor==='muse'||actor==='gemini'||actor==='aistudio'||config.actor==='Concresco Self Developer','identity')
  const root=join(base,actor),reviews=join(base,'reviews')
  for(const p of [root,reviews])fs.mkdirSync(p,{recursive:true})
  const list=()=>fs.readdirSync(root).filter(p=>fs.existsSync(join(root,p,'base.json')))

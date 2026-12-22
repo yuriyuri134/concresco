@@ -25,6 +25,8 @@ const readBody=req=>new Promise((resolve,reject)=>{
  req.on('error',reject);
 });
 
+const aiStudioTools=developmentTools.filter(t=>t.name!=='concresco_dev_write');
+
 const http=createServer({requestTimeout:25000,headersTimeout:10000},async(req,res)=>{
  const end=(code,body,extra={})=>{res.writeHead(code,extra);res.end(body)};
  const url=new URL(req.url||'/','https://'+host);
@@ -49,6 +51,25 @@ const http=createServer({requestTimeout:25000,headersTimeout:10000},async(req,re
    const reply=await geminiDevRpc(msg,{tools:developmentTools,callTool:call});
    if(reply===null)return end(202,'',{'Cache-Control':'no-store'});
    return end(200,JSON.stringify(reply),{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});
+  }
+  if(pathname==='/concresco-dev/aistudio'||pathname==='/aistudio'){
+   if(req.headers.origin)return end(403);
+   const key=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization||'')?.[1];
+   if(!tokenMatches(key,'ai-studio-dev.sha256'))return end(401,JSON.stringify({error:'Unauthorized'}),{'Content-Type':'application/json'});
+   if(req.method!=='POST'){res.setHeader('Allow','POST');return end(405)}
+   const msg=await readBody(req);
+   if(!msg||typeof msg!=='object'||msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return end(400,JSON.stringify({jsonrpc:'2.0',id:msg?.id??null,error:{code:-32600,message:'Invalid Request'}}),{'Content-Type':'application/json'});
+   if(msg.id===undefined||msg.id===null)return end(202);
+   if(msg.method==='ping')return end(200,JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{}}),{'Content-Type':'application/json'});
+   if(msg.method==='tools/list')return end(200,JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{tools:aiStudioTools}}),{'Content-Type':'application/json'});
+   if(msg.method==='tools/call'){
+    const name=String(msg.params?.name||'');
+    if(!aiStudioTools.some(t=>t.name===name))return end(200,JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{isError:true,content:[{type:'text',text:`Tool "${name}" is not permitted for Google AI Studio.`}]}}),{'Content-Type':'application/json'});
+    const call=createDevelopment({...baseConfig,actor:'Google AI Studio'},key);
+    const out=await call(name,msg.params?.arguments||{});
+    return end(200,JSON.stringify({jsonrpc:'2.0',id:msg.id,result:out}),{'Content-Type':'application/json'});
+   }
+   return end(200,JSON.stringify({jsonrpc:'2.0',id:msg.id,error:{code:-32601,message:'Method not found'}}),{'Content-Type':'application/json'});
   }
   if(req.headers.origin||!['/mcp','/concresco-dev/mcp'].includes(pathname))return end(403);
   const key=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization||'')?.[1];

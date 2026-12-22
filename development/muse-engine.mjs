@@ -95,8 +95,8 @@ function createOriginal(config, credential) {
   const admin = "C:\\concresco\\.git\\worktrees\\concresco-dev-unified";
   check(process.platform==='win32' && root===dev && state===join(process.env.USERPROFILE,'.concresco','private','concresco-self','development'),
     'invalid_development_directory');
-  check(config.actor==='Muse'||config.actor==='Gemini','invalid_development_identity');
-  const credentialHashFile = config.actor==='Gemini'?'gemini-dev.sha256':'muse.sha256';
+  check(config.actor==='Muse'||config.actor==='Gemini'||config.actor==='Google AI Studio','invalid_development_identity');
+  const credentialHashFile = config.actor==='Gemini'?'gemini-dev.sha256':config.actor==='Google AI Studio'?'ai-studio-dev.sha256':'muse.sha256';
   const canWriteShared = config.actor==='Muse';
   function execute(op, args) {
     check(realpathSync.native(root)===dev && realpathSync.native(admin)===admin &&
