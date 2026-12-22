@@ -219,6 +219,7 @@ export function createMcpServer(app, profile='full') {
                 }
               }
             : { id: p.id, spaceId: p.spaceId, itemId: p.itemId, base: p.base, next: p.next, author: p.author }),
+        surfacing: (()=>{const r=globalThis.ConcrescoDomain.surfacing(state);return{total:r.total,overdueDebt:r.overdueDebt,byReason:r.byReason,queue:r.queue.slice(0,25)}})(),
         journeyCount: globalThis.ConcrescoDomain.journeys(state).length,
         records: state.items.length,
         openProposals: state.proposals.filter(p => p.status === 'open').length

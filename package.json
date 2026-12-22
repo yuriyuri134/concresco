@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs development/development.test.mjs development/labs.test.mjs",
+    "test": "node --test tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/surfacing.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs development/development.test.mjs development/labs.test.mjs",
     "test:browser": "node --test tests/browser.test.mjs",
     "start": "node runtime/server.js",
     "workspace": "node runtime/cli.js",
