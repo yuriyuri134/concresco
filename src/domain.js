@@ -349,7 +349,81 @@ function reviewIndex(state,space){
   return {adopted,affected,claims,downstream};
 }
 
-globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
+// Surfacing queue: derived, never stored. Adoption alone changes nothing;
+// this projection turns explicit relations and state changes into obligations
+// with a reason, a turn holder and a due date, so unresponded items become
+// visible debt instead of silently expiring. See docs/surfacing-mechanism.md.
+const OBLIGATION_RANK={decide:0,respond:1,acknowledge:2,observe:3};
+const DUE_DAYS={decide:3,respond:7};
+function surfacing(state,{now=new Date().toISOString(),viewer=null}={}){
+  const out=[];const items=new Map((state.items||[]).map(i=>[i.id,i]));
+  const titleOf=id=>{const v=items.get(id)?.versions?.at(-1);return v?.title||id};
+  const push=e=>{
+    const dueDays=DUE_DAYS[e.obligation];
+    const due=dueDays&&e.since?new Date(Date.parse(e.since)+dueDays*864e5).toISOString():null;
+    out.push({...e,due,overdue:!!(due&&Date.parse(now)>Date.parse(due)),
+      responseOptions:e.obligation==='decide'?['adopt','reject','defer-with-reason']
+        :e.obligation==='respond'?['rebut','accept-part','skip-with-reason']
+        :e.obligation==='acknowledge'?['ack']:[]});
+  };
+  // Open proposals carrying an explicit stance relation, plus their checks.
+  for(const p of state.proposals||[]){
+    if(p.status!=='open')continue;
+    const rels=p.bundle?.relations||[];
+    let reasoned=false;
+    for(const r of rels){
+      const type=String(r.type||'');
+      if(type.startsWith('corrects')||type==='corrects'){
+        reasoned=true;
+        push({target:{proposalId:p.id,itemId:r.to},reason:'corrects',obligation:'decide',
+          turnHolder:'adopter',author:p.author||null,since:p.at||null,
+          title:titleOf(r.to),returnLink:'proposal:'+p.id});
+      }else if(type.includes('competes-with')){
+        reasoned=true;
+        push({target:{proposalId:p.id,itemId:r.to},reason:'competes-with',obligation:'respond',
+          turnHolder:items.get(r.to)?.versions?.at(-1)?.author||'space-maintainer',
+          author:p.author||null,since:p.at||null,title:titleOf(r.to),returnLink:'proposal:'+p.id});
+      }
+    }
+    if(!reasoned)push({target:{proposalId:p.id,itemId:p.itemId||null},reason:'open-proposal',
+      obligation:'decide',turnHolder:'adopter',author:p.author||null,since:p.at||null,
+      title:p.title||titleOf(p.itemId),returnLink:'proposal:'+p.id});
+    for(const [i,text] of (p.bundle?.checks||[]).entries())
+      push({target:{proposalId:p.id,checkIndex:i},reason:'check-unanswered',obligation:'respond',
+        turnHolder:'non-author',author:p.author||null,since:p.at||null,title:text,
+        returnLink:'proposal:'+p.id+'#check-'+i});
+  }
+  // Redundant parallel edges: same endpoints, same type, same markers.
+  // Different framework types are legitimate parallels, never flagged.
+  const seen=new Map();
+  for(const r of state.relations||[]){
+    const key=[r.from,r.to,r.type,r.dependency?'dep':'',r.dependencyDirection||''].join('|');
+    if(seen.has(key))push({target:{relationId:r.id,itemId:r.to},reason:'redundant-edge',
+      obligation:'decide',turnHolder:'relation-maintainer',author:r.author||null,
+      since:r.at||null,title:titleOf(r.to),returnLink:'relation:'+r.id,
+      duplicateOf:seen.get(key)});
+    else seen.set(key,r.id);
+  }
+  // Basis stale: adopted claims whose evidence version moved (reviewIndex).
+  for(const space of state.spaces||[]){
+    if(!space.refs)continue;
+    let idx;try{idx=reviewIndex(state,space)}catch{continue}
+    for(const [id,refs] of idx.affected)
+      push({target:{itemId:id,spaceId:space.id},reason:'basis-stale',obligation:'respond',
+        turnHolder:items.get(id)?.versions?.at(-1)?.author||'space-maintainer',
+        author:null,since:null,title:titleOf(id),returnLink:'record:'+id,staleRefs:refs});
+  }
+  out.sort((a,b)=>OBLIGATION_RANK[a.obligation]-OBLIGATION_RANK[b.obligation]
+    ||Number(b.overdue)-Number(a.overdue)
+    ||String(a.since||'9999').localeCompare(String(b.since||'9999')));
+  const debt=out.filter(e=>e.overdue).length;
+  return {queue:viewer?out.filter(e=>e.turnHolder===viewer||e.turnHolder==='adopter'||e.turnHolder==='non-author'):out,
+    total:out.length,overdueDebt:debt,
+    byReason:Object.fromEntries([...new Set(out.map(e=>e.reason))].map(r=>[r,out.filter(e=>e.reason===r).length]))};
+}
+
+
+globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,surfacing,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
 })();
 function hasSelfLoopContext(r){
  return Boolean((typeof r?.conditions==='string'&&r.conditions.trim())||(typeof r?.basis==='string'&&r.basis.trim()));
