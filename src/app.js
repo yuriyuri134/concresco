@@ -1365,7 +1365,7 @@ function graph(refs){const ns=refs.filter(r=>item(r.itemId)&&(!filter||`${title(
 function simulation(){if(!ref(space(current),'econ-model'))return '<div class="empty">这个空间没有可用的演示模型。</div>';return `<div class="simulation"><div class="eyebrow">可交互工具 · 演示</div><h2>简单支出乘数</h2><p class="desc">ΔY = ΔG / (1 − c)。仅为简化教学模型，并非现实预测。</p><div class="sim-fields"><div class="field"><label for="mpc">边际消费倾向 c <span id="mpcLabel">${state.sim.mpc.toFixed(2)}</span></label><input id="mpc" type="range" min="0" max=".95" step=".05" value="${state.sim.mpc}"></div><div class="field"><label for="spend">额外支出 ΔG <span id="spendLabel">${state.sim.spend}</span> 单位</label><input id="spend" type="range" min="0" max="100" step="1" value="${state.sim.spend}"></div></div><div class="sim-stat"><div><span class="subtitle">模型推算的产出变化</span><div class="sim-num" id="simResult">—</div></div><span class="subtitle" id="multiplier"></span></div><svg class="sim-chart" viewBox="0 0 500 154" role="img" aria-label="额外支出与产出变化比较"><text x="8" y="34" fill="#657368" font-size="12">支出变化</text><rect x="100" y="17" width="360" height="25" rx="4" fill="#edf1ed"/><rect id="barG" x="100" y="17" width="0" height="25" rx="4" fill="#a2b6a7"/><text x="8" y="87" fill="#657368" font-size="12">产出变化</text><rect x="100" y="70" width="360" height="25" rx="4" fill="#edf1ed"/><rect id="barY" x="100" y="70" width="0" height="25" rx="4" fill="#315e4b"/><text x="100" y="125" font-size="11" fill="#68746c">相对比例（随参数变化重新缩放）</text></svg><button class="primary" data-act="save-sim">将本次结果保存为研究记录</button><div class="notice">模型假设：价格固定、存在闲置产能、无税收、无进口、无利率反应。计算结果不是现实观测。此工具为原型内置示例，并非通用代码运行器。</div></div>`}
 function updateSim(){if(!$('simResult'))return;let {mpc,spend}=state.sim,y=spend/(1-mpc);$('mpcLabel').textContent=mpc.toFixed(2);$('spendLabel').textContent=spend;$('simResult').textContent=y.toFixed(2)+' 单位';$('multiplier').textContent='乘数 '+(1/(1-mpc)).toFixed(2);const max=Math.max(y,spend,1);$('barG').setAttribute('width',360*spend/max);$('barY').setAttribute('width',360*y/max)}
 function events(){const ev=state.events.filter(e=>current==='all'||e.spaceId===current||e.spaceId===null);return ev.length?`<div class="panel">${ev.map(e=>`<div class="event"><time>${fmt(e.at)}</time><div><strong>${h(e.author)}</strong><br>${h(e.text)}</div></div>`).join('')}</div>`:'<div class="empty">暂无历史记录。</div>'}
-function renderMain(){
+function renderMain(){renderMainContent();const s=space(current);if(s&&["read","overview","objects","structure"].includes(tab)){const panel=systemLens(s,tab==="read"?readPosition?.focus:null);if(panel)$("main").prepend(panel)}} function renderMainContent(){
  document.querySelector('.layout').classList.toggle('is-reading',tab==='read');
  if(tab==='read'){$('main').innerHTML=readPage();return}
  if(tab==='journey'){$('main').innerHTML=renderJourney();return}if(tab==='home'){$('main').innerHTML=renderHome();return}if(tab==='objects'&&globalThis.ConcrescoViews){$('main').innerHTML=ConcrescoViews.renderObjects(vxCtx());return}if(tab==='inquiry'&&globalThis.ConcrescoViews){$('main').innerHTML=ConcrescoViews.renderInquiry(vxCtx());return}if(tab==='models'&&globalThis.ConcrescoViews){$('main').innerHTML=ConcrescoViews.renderModels(vxCtx());return}if(tab==='bridges'&&globalThis.ConcrescoViews){$('main').innerHTML=ConcrescoViews.renderBridges(vxCtx());return}const s=space(current),all=current==='all'||!s,rs=getRefs(),view=s?.view||'cards',pnum=state.proposals.filter(p=>p.status==='open'&&(all||p.spaceId===current)).length+(all?state.spaces.reduce((n,x)=>n+pendingStructures(x),0):pendingStructures(s));let html=`<div class="eyebrow">${all?'ALL RECORDS':'OBJECT SPACE'} · CONCRESCO</div><div class="spacehead"><div><h1>${all?'全部记录':h(s.name)}</h1><p class="desc">${all?'默认展示初版。搜索会查找所有版本的标题、正文、作者、提议理由、发展脉络和回应引文。':h(s.description||'一个可以继续形成、组织和发展的空间。')}</p></div><div class="actions">${all?'':`${hasGuide(s)?readLink(s,'','回到导读'):''}<button class="small" data-act="link-item">引用记录</button><button class="small" data-act="edit-space">编辑空间</button>`}<button class="primary" data-act="new-item">＋ 创建记录</button><button data-act="new-table">＋ 数据表</button></div></div><div class="tabs">${[...(!all?[['structure','结构']]:[]),['overview','记录'],['research','研究'],['contributions','贡献'+(pnum?' · '+pnum:'')],['history','历史']].map(([id,label])=>`<button class="tab ${tab===id?'active':''}" data-act="tab" data-id="${id}">${label}</button>`).join('')}</div>`;
@@ -1621,4 +1621,66 @@ if(workspace.enabled&&location.protocol==='http:'&&['127.0.0.1','localhost'].inc
       if([...$('f-kind').options].some(o=>o.value==='research'))$('f-kind').value='research'
     }
   })).catch(e=>console.warn('空间对话未加载',e.message))
+}
+
+// Read-only projection. A record can participate in many sections.
+function systemLens(s,focus){
+ const parts=structureHead(s)?.parts||[]
+ if(!parts.length)return ''
+ const records=new Map(s.refs.map(r=>[r.itemId,version(r.itemId,r.versionId)]).filter(x=>x[1]))
+ const edges=state.relations.filter(e=>records.has(e.from)&&records.has(e.to))
+ const memberships=id=>parts.filter(p=>p.members.includes(id))
+ const anchors=[...records.keys()].filter(id=>memberships(id).length>1)
+ const title=id=>records.get(id)?.title||id
+ const root=document.createElement('details')
+ root.className='system-lens'
+ root.innerHTML='<summary>系统全貌 · '+parts.length+' 个分区 · '+records.size+' 条记录 · '+edges.length+' 条空间内关系</summary><section></section>'
+ const body=root.lastChild
+ const trail=[]
+ let part='',target='',family='',peer='',q=''
+ const button=(label,key,value='',active=false)=>'<button type="button" data-lens="'+key+'" data-value="'+h(value)+'" aria-pressed="'+active+'">'+h(label)+'</button>'
+ const familyOf=e=>e.framework?'框架 · '+e.framework:e.type.includes(':')?'类型前缀 · '+e.type.split(':')[0]:'未标框架'
+ function draw(){
+ systemLens.last={s,focus,part,target,family,peer,q,trail,open:root.open}
+ const p=parts.find(x=>x.id===part)
+ const ids=[...records.keys()].filter(id=>(part==='*'?!memberships(id).length:!p||p.members.includes(id))&&(!q||[title(id),records.get(id).body].join(' ').toLowerCase().includes(q.toLowerCase())))
+ const buttons=list=>list.map(id=>button(title(id),'focus',id,id===target)).join('')
+ const links=edges.filter(e=>target?e.from===target||e.to===target:ids.includes(e.from)||ids.includes(e.to))
+ const peers=target?[...new Set(links.map(e=>e.from===target?e.to:e.from))]:[]
+ const pairs=peer?links.filter(e=>e.from===peer||e.to===peer):links
+ const groups=[...new Set(pairs.map(familyOf))]
+ const filtered=pairs.filter(e=>!family||familyOf(e)===family)
+ const v=records.get(target)
+ body.innerHTML='<strong>'+h(s.name)+'</strong><p>'+h(s.description||'')+'</p><div>'+button('全部','part','',!part)+parts.map(a=>button(a.name,'part',a.id,part===a.id)).join('')+button('未归位','part','*',part==='*')+'</div>'+
+ (anchors.length?'<h3>跨分区的共同对象</h3>'+buttons(anchors):'')+
+ '<h3>'+h(p?.name||(part?'未归位':'全部记录'))+' · '+ids.length+'</h3><form><input aria-label="在当前范围查找" placeholder="查标题或正文" value="'+h(q)+'"><button>查找</button></form>'+
+ '<div class="lens-list">'+buttons(ids)+'</div>'+
+ '<section class="lens-focus">'+(trail.length?button('← 返回上一步','back'):'')+
+ (v?'<h2>'+h(v.title)+'</h2>'+memberships(target).map(a=>button(a.name,'part',a.id)).join('')+'<p>'+h(v.body.slice(0,420))+(v.body.length>420?'…':'')+'</p>'+button('打开原记录','open',target)+' <small>'+h(v.id)+'</small>':'<p>选一条记录，追踪它在不同分区中的作用。</p>')+
+ (v?'<h3>和谁发生联系？</h3>'+button('全部对象','peer','',!peer)+peers.map(id=>button(title(id),'peer',id,peer===id)).join(''):'')+
+ '<h3>'+(v?'与该记录相连':'与当前范围相连')+' · '+filtered.length+' / '+links.length+'</h3>'+button('所有关系','family','',!family)+groups.map(g=>button(g,'family',g,g===family)).join('')+
+ '<p>箭头沿原记录方向。类型前缀只用于分组。点击另一端可继续追踪。</p>'+
+ (!v&&!family&&!part&&!q?'<p>选择分区、对象或关系类型后展开明细。</p>':filtered.map(e=>'<article>'+button(title(e.from),'focus',e.from)+' → <b>'+h(e.type)+'</b> → '+button(title(e.to),'focus',e.to)+'<small>'+h(familyOf(e))+' · 条件 '+h(e.conditions||'未填')+' · 依据 '+h(e.basis||'未填')+' ? '+h(e.id)+'</small></article>').join(''))+'</section>'
+ }
+ root.onsubmit=e=>{e.preventDefault();q=e.target.querySelector('input').value;target=peer=family='';draw()}
+ root.onclick=e=>{
+ const b=e.target.closest('[data-lens]');if(!b)return
+ e.stopPropagation()
+ const {lens,value}=b.dataset
+ if(lens==='open'){choose(value,records.get(value).id);return}
+ if(lens==='back'){[part,target,family,peer,q]=trail.pop()}
+ else{
+ trail.push([part,target,family,peer,q])
+ if(lens==='part'){part=value;target=peer=family=q=''}
+ if(lens==='focus'){target=value;peer=family=''}
+ if(lens==='peer'){peer=value;family=''}
+ if(lens==='family')family=value
+ }
+ draw()
+ body.querySelector(lens==='part'?'form':'.lens-focus').scrollIntoView({block:'start'})
+ }
+ const last=systemLens.last
+ if(last?.s===s&&last.focus===focus&&last.open){({part,target,family,peer,q}=last);trail.push(...last.trail);root.open=true;draw()}
+ root.ontoggle=()=>{if(!root.open&&root.isConnected)systemLens.last=null;if(root.open&&!body.childElementCount){if(records.has(focus))target=focus;draw()}}
+ return root
 }

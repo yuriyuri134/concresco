@@ -520,3 +520,5 @@ button.brand{padding:0;border:0}
 .agent-entry{white-space:nowrap;color:var(--pine)}
 .read-top{flex-wrap:wrap}
 @media(max-width:640px){.read-top input{order:3;flex:1 1 100%;width:100%}.header-right{gap:4px}.header-right button.small{padding-inline:6px}}
+
+.system-lens{background:#f7faf8;border:1px solid #c7dad1;border-radius:12px;padding:12px 16px;margin:0 auto 16px;max-width:1100px;overflow-wrap:anywhere;color:#223e35}.system-lens summary{cursor:pointer;font-weight:650}.system-lens button{margin:3px;white-space:normal;text-align:left}.system-lens button[aria-pressed=true]{background:#215844;color:white}.system-lens small{display:block;color:#52685f}.system-lens article{padding:10px 0;border-top:1px solid #d6e3dd}.lens-list{max-height:180px;overflow:auto}.lens-focus,.system-lens form{scroll-margin-top:90px}.system-lens input{max-width:75%;padding:7px}
