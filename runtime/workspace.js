@@ -9,10 +9,137 @@ import '../src/domain.js';
 import { groups, initialRevision, WorkspaceError } from './store.js';
 import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
 
-const { validate, kinds, initialStructure, checkParts } = globalThis.ConcrescoDomain;
+const { validate, kinds, initialStructure, checkParts, journeys } = globalThis.ConcrescoDomain;
 const { computeTable } = globalThis.ConcrescoTables;
 const { evaluateModelPayload, impactAnalysis, collectBridges } = globalThis.ConcrescoModels;
 const isoNow = () => new Date().toISOString();
+const workspaceIndexCache = new WeakMap();
+
+export function getWorkspaceIndex(state) {
+  const cacheable = Object.isFrozen(state);
+  if (cacheable && workspaceIndexCache.has(state)) return workspaceIndexCache.get(state);
+  const itemsById = new Map();
+  const searchDocs = [];
+  const repliesByTarget = new Map();
+  const researchQuestions = [];
+  for (const item of state.items) {
+    itemsById.set(item.id, item);
+    const v0 = item.versions[0];
+    const reply = v0?.replyTo;
+    if (reply?.itemId) {
+      let arr = repliesByTarget.get(reply.itemId);
+      if (!arr) { arr = []; repliesByTarget.set(reply.itemId, arr); }
+      arr.push({ itemId: item.id, targetVersionId: reply.versionId, versionId: v0.id, author: v0.author, at: v0.at, stance: reply.stance, stepId: reply.stepId });
+    }
+    if (item.kind === 'question' && reply?.stance === '与 Agent 讨论') researchQuestions.push(item);
+    const versionsSearch = new Array(item.versions.length);
+    for (let i = item.versions.length - 1; i >= 0; i--) {
+      const v = item.versions[i];
+      versionsSearch[i] = {
+        id: v.id,
+        title: v.title,
+        text: [item.id, item.kind, v.title, v.body, v.journey && JSON.stringify(v.journey)].join('\n').toLocaleLowerCase()
+      };
+    }
+    searchDocs.push({ id: item.id, kind: item.kind, versions: versionsSearch });
+  }
+  const spacesById = new Map();
+  const spaceRefMaps = new Map();
+  const adoptedInByItem = new Map();
+  for (const space of state.spaces) {
+    spacesById.set(space.id, space);
+    const refMap = new Map();
+    for (const ref of space.refs) {
+      refMap.set(ref.itemId, ref.versionId);
+      let arr = adoptedInByItem.get(ref.itemId);
+      if (!arr) { arr = []; adoptedInByItem.set(ref.itemId, arr); }
+      arr.push({ spaceId: space.id, versionId: ref.versionId });
+    }
+    spaceRefMaps.set(space.id, refMap);
+  }
+  const proposalsById = new Map();
+  const proposalsBySpace = new Map();
+  const proposalsByItem = new Map();
+  const openProposals = [];
+  const openProposalsBySpace = new Map();
+  const openProposalsByItem = new Map();
+  const candidateSearchDocs = [];
+  for (const p of state.proposals) {
+    proposalsById.set(p.id, p);
+    let ps = proposalsBySpace.get(p.spaceId);
+    if (!ps) { ps = []; proposalsBySpace.set(p.spaceId, ps); }
+    ps.push(p);
+    if (p.kind !== 'bundle' && p.itemId) {
+      let pi = proposalsByItem.get(p.itemId);
+      if (!pi) { pi = []; proposalsByItem.set(p.itemId, pi); }
+      pi.push(p);
+    }
+    if (p.status === 'open') {
+      openProposals.push(p);
+      let ops = openProposalsBySpace.get(p.spaceId);
+      if (!ops) { ops = []; openProposalsBySpace.set(p.spaceId, ops); }
+      ops.push(p);
+      if (p.kind !== 'bundle' && p.itemId) {
+        let opi = openProposalsByItem.get(p.itemId);
+        if (!opi) { opi = []; openProposalsByItem.set(p.itemId, opi); }
+        opi.push(p);
+      }
+      const bundle = p.kind === 'bundle';
+      const version = bundle ? null : itemsById.get(p.itemId)?.versions.find(v => v.id === p.next);
+      const content = bundle ? p.bundle : version;
+      candidateSearchDocs.push({
+        proposal: p,
+        bundle,
+        version,
+        haystack: [p.id, p.spaceId, p.title, p.reason, p.itemId, JSON.stringify(content)].join(' ').toLocaleLowerCase()
+      });
+    }
+  }
+  const sortedRelations = [...state.relations].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+  const relationsById = new Map();
+  const relationsByEndpoint = new Map();
+  const relationsByFramework = new Map();
+  for (const r of sortedRelations) {
+    relationsById.set(r.id, r);
+    let rf = relationsByEndpoint.get(r.from);
+    if (!rf) { rf = []; relationsByEndpoint.set(r.from, rf); }
+    rf.push(r);
+    if (r.to !== r.from) {
+      let rt = relationsByEndpoint.get(r.to);
+      if (!rt) { rt = []; relationsByEndpoint.set(r.to, rt); }
+      rt.push(r);
+    }
+    if (r.framework !== undefined) {
+      let fw = relationsByFramework.get(r.framework);
+      if (!fw) { fw = []; relationsByFramework.set(r.framework, fw); }
+      fw.push(r);
+    }
+  }
+  const index = {
+    itemsById, spacesById, spaceRefMaps, adoptedInByItem,
+    proposalsById, proposalsBySpace, proposalsByItem,
+    openProposals, openProposalsBySpace, openProposalsByItem,
+    repliesByTarget, researchQuestions, searchDocs, candidateSearchDocs,
+    sortedRelations, relationsById, relationsByEndpoint, relationsByFramework,
+    journeysList: null,
+    bridgesResult: null,
+    impactCache: new Map(),
+    getJourneys() {
+      if (!this.journeysList) this.journeysList = journeys(state);
+      return this.journeysList;
+    },
+    getBridges() {
+      if (!this.bridgesResult) this.bridgesResult = collectBridges(state);
+      return this.bridgesResult;
+    },
+    getImpact(itemId) {
+      if (!this.impactCache.has(itemId)) this.impactCache.set(itemId, impactAnalysis(state, itemId));
+      return this.impactCache.get(itemId);
+    }
+  };
+  if (cacheable) workspaceIndexCache.set(state, index);
+  return index;
+}
 export const id = z.string().min(1).max(200);
 export const revision = z.string().regex(/^[a-f0-9]{64}$/);
 const title = z.string().trim().min(1).max(160);
@@ -779,10 +906,23 @@ export function createWorkspace(store, { publications } = {}) {
     return { ...committed, ...result };
   }
 
+  const readStoreFrozen = () => (store.readFrozen ? store.readFrozen() : store.read());
+  const readRevisionStoreFrozen = rev => (store.readRevisionFrozen ? store.readRevisionFrozen(rev) : store.readRevision(rev));
+
   return {
     async snapshot(actor) {
       requireScope(actor, 'read');
       return store.read();
+    },
+    async snapshotReadOnly(actor) {
+      requireScope(actor, 'read');
+      return readStoreFrozen();
+    },
+    async snapshotBuffer(actor) {
+      requireScope(actor, 'read');
+      if (store.snapshotBuffer) return store.snapshotBuffer();
+      const data = await readStoreFrozen();
+      return { revision: data.revision, buffer: Buffer.from(JSON.stringify(data), 'utf8') };
     },
     async head(actor) {
       requireScope(actor, 'read');
@@ -790,27 +930,33 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async checkpoint(actor, key) {
       requireScope(actor, 'backup');
-      const snapshot = await store.readRevision(parse(revision, key));
+      const snapshot = await readRevisionStoreFrozen(parse(revision, key));
       return { revision: snapshot.revision, state: snapshot.state };
     },
     async record(actor, key) {
       requireScope(actor, 'read');
-      const { revision, state } = await store.read();
-      return { revision, record: find(state.items, parse(id, key)) };
+      const { revision, state } = await readStoreFrozen();
+      const record = getWorkspaceIndex(state).itemsById.get(parse(id, key));
+      if (!record) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
+      return { revision, record };
     },
     async comparison(actor, key) {
       requireScope(actor, 'read');
-      const { revision, state } = await store.read();
-      const proposal = find(state.proposals, parse(id, key));
-      const space = find(state.spaces, proposal.spaceId);
+      const { revision, state } = await readStoreFrozen();
+      const idx = getWorkspaceIndex(state);
+      const proposal = idx.proposalsById.get(parse(id, key));
+      if (!proposal) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
+      const space = idx.spacesById.get(proposal.spaceId);
+      if (!space) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
       if (proposal.kind === 'bundle') {
         const b = proposal.bundle;
         const head = space.structure.revisions.find(r => r.id === space.structure.head);
         const refTitle = new Map((b.records ?? []).filter(r => r.ref).flatMap(r => [[r.ref, r.title], ['ref:' + r.ref, r.title]]));
-        const titleOf = raw => refTitle.get(raw) || state.items.find(i => i.id === raw)?.versions.at(-1)?.title || raw;
+        const titleOf = raw => refTitle.get(raw) || idx.itemsById.get(raw)?.versions.at(-1)?.title || raw;
+        const spaceRefMap = idx.spaceRefMaps.get(space.id);
         const updates = (b.updates ?? []).map(u => {
-          const item = state.items.find(i => i.id === u.itemId);
-          const adoptedVersionId = space.refs.find(r => r.itemId === u.itemId)?.versionId ?? null;
+          const item = idx.itemsById.get(u.itemId);
+          const adoptedVersionId = spaceRefMap?.get(u.itemId) ?? null;
           return {
             ...u,
             baseVersion: item?.versions.find(v => v.id === u.base) ?? null,
@@ -824,7 +970,7 @@ export function createWorkspace(store, { publications } = {}) {
           toTitle: titleOf(r.to)
         }));
         const relationUpdates = (b.relationUpdates ?? []).map(upd => {
-          const relation = state.relations.find(r => r.id === upd.relationId);
+          const relation = idx.relationsById.get(upd.relationId);
           return {
             ...upd,
             relation: relation ? { id: relation.id, from: relation.from, to: relation.to, type: relation.type,
@@ -851,41 +997,43 @@ export function createWorkspace(store, { publications } = {}) {
           adopted: proposal.adopted ?? null
         };
       }
-      const item = find(state.items, proposal.itemId);
+      const item = idx.itemsById.get(proposal.itemId);
+      if (!item) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
       return {
         revision, proposal, base: find(item.versions, proposal.base), candidate: find(item.versions, proposal.next),
-        adoptedVersion: space.refs.find(ref => ref.itemId === item.id)?.versionId ?? null
+        adoptedVersion: idx.spaceRefMaps.get(space.id)?.get(item.id) ?? null
       };
     },
     async search(actor, query = '') {
       requireScope(actor, 'read');
       const terms = parse(z.string().max(400), query).toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-      const { state, revision } = await store.read();
-      const records = state.items.flatMap(item => {
-        const version = [...item.versions].reverse().find(version => {
-          const text = [item.id, item.kind, version.title, version.body, version.journey && JSON.stringify(version.journey)].join('\n').toLocaleLowerCase();
-          return terms.every(term => text.includes(term));
-        });
-        return version ? [{ id: item.id, kind: item.kind, versionId: version.id, title: version.title }] : [];
-      });
+      const { state, revision } = await readStoreFrozen();
+      const idx = getWorkspaceIndex(state);
+      const records = [];
+      for (const doc of idx.searchDocs) {
+        let matched = null;
+        for (let i = doc.versions.length - 1; i >= 0; i--) {
+          const v = doc.versions[i];
+          if (!terms.length || terms.every(term => v.text.includes(term))) {
+            matched = { id: doc.id, kind: doc.kind, versionId: v.id, title: v.title };
+            break;
+          }
+        }
+        if (matched) records.push(matched);
+      }
       // A local ref only has meaning inside its proposal. Never mint record IDs here.
       const candidates = [];
-      const items = new Map(state.items.map(item => [item.id,item]));
-      for (const p of state.proposals) {
-        if (p.status !== 'open') continue;
-        const bundle = p.kind === 'bundle';
-        const version = bundle ? null : items.get(p.itemId)?.versions.find(v => v.id === p.next);
-        const content = bundle ? p.bundle : version;
-        const haystack = [p.id,p.spaceId,p.title,p.reason,p.itemId,JSON.stringify(content)].join(' ').toLocaleLowerCase();
-        if (!terms.every(term => haystack.includes(term))) continue;
-        candidates.push({ proposalId:p.id, spaceId:p.spaceId, status:p.status,
-          kind:bundle ? 'bundle' : 'version', title:p.title ?? version?.title,
-          ...(bundle ? { records:(p.bundle.records ?? []).map(({ref,title})=>({ref,title})),
-            updates:(p.bundle.updates ?? []).map(({itemId,title})=>({itemId,title})) }
-          : {itemId:p.itemId,versionId:p.next}) });
+      for (const doc of idx.candidateSearchDocs) {
+        if (terms.length && !terms.every(term => doc.haystack.includes(term))) continue;
+        const p = doc.proposal;
+        candidates.push({ proposalId: p.id, spaceId: p.spaceId, status: p.status,
+          kind: doc.bundle ? 'bundle' : 'version', title: p.title ?? doc.version?.title,
+          ...(doc.bundle ? { records: (p.bundle.records ?? []).map(({ ref, title }) => ({ ref, title })),
+            updates: (p.bundle.updates ?? []).map(({ itemId, title }) => ({ itemId, title })) }
+          : { itemId: p.itemId, versionId: p.next }) });
       }
       return { revision, total: records.length, records: records.slice(0, 50),
-        candidateTotal:candidates.length, candidates:candidates.slice(0,50) };
+        candidateTotal: candidates.length, candidates: candidates.slice(0, 50) };
     },
     async browserSave(actor, base, nextState) {
       return write(actor, 'edit-workspace', base, 'workspace.edit', current => {
@@ -1195,8 +1343,9 @@ export function createWorkspace(store, { publications } = {}) {
     async evaluateModel(actor, data) {
       requireScope(actor, 'read');
       const input = parse(evaluateModelInput, data);
-      const { revision, state } = await store.read();
-      const item = find(state.items, input.itemId);
+      const { revision, state } = await readStoreFrozen();
+      const item = getWorkspaceIndex(state).itemsById.get(input.itemId);
+      if (!item) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
       const version = find(item.versions, input.versionId);
       try {
         const evaluated = evaluateModelPayload(state, version, { params: input.params ?? {}, startItemId: input.startItemId });
@@ -1257,14 +1406,15 @@ export function createWorkspace(store, { publications } = {}) {
     async impact(actor, key) {
       requireScope(actor, 'read');
       const itemId = parse(id, key);
-      const { revision, state } = await store.read();
-      find(state.items, itemId);
-      return { revision, itemId, ...impactAnalysis(state, itemId) };
+      const { revision, state } = await readStoreFrozen();
+      const idx = getWorkspaceIndex(state);
+      if (!idx.itemsById.has(itemId)) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
+      return { revision, itemId, ...idx.getImpact(itemId) };
     },
     async bridges(actor) {
       requireScope(actor, 'read');
-      const { revision, state } = await store.read();
-      return { revision, ...collectBridges(state) };
+      const { revision, state } = await readStoreFrozen();
+      return { revision, ...getWorkspaceIndex(state).getBridges() };
     }
   };
 }

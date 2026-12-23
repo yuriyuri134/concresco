@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
@@ -67,6 +67,7 @@ function pathId(prefix, path) {
 function accessFacade(workspace, actor) {
   return {
     snapshot: () => workspace.snapshot(actor),
+    snapshotReadOnly: () => workspace.snapshotReadOnly(actor),
     record: id => workspace.record(actor, id),
     search: query => workspace.search(actor, query),
     comparison: id => workspace.comparison(actor, id),
@@ -157,6 +158,7 @@ export async function startServer({
   const routeAgent = createAgentBridge(directory, agent);
   const chat = createSpaceChat(directory+'.space-dialogues','Concresco',undefined,undefined,researchHost(workspace));
   const identity = new AsyncLocalStorage();
+  const assetCache = new Map();
   const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
   const server = createServer(async (request, response) => {
     try {
@@ -200,6 +202,10 @@ export async function startServer({
             const body = request.method === 'POST' ? await readJson(request) : undefined;
             if(path==='/agent/space-chat' && request.method==='POST') json(response,200,chat(body));
             else json(response, 200, await routeAgent(workspace, actor, path, request.method, body));
+          } else if (request.method === 'GET' && path === '/workspace') {
+            const { buffer } = await workspace.snapshotBuffer(actor);
+            response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(buffer);
           } else {
             json(response, 200, await api(workspace, actor, request, url));
           }
@@ -214,7 +220,16 @@ export async function startServer({
           browserSessionCookie + '=' + browserSession + '; HttpOnly; SameSite=Strict; Path=/api/v1');
       }
       response.setHeader('Content-Type', type);
-      response.end(await readFile(new URL('../' + file, import.meta.url)));
+      const assetUrl = new URL('../' + file, import.meta.url);
+      const info = await stat(assetUrl);
+      const cached = assetCache.get(url.pathname);
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+        response.end(cached.buffer);
+      } else {
+        const buffer = await readFile(assetUrl);
+        assetCache.set(url.pathname, { mtimeMs: info.mtimeMs, size: info.size, buffer });
+        response.end(buffer);
+      }
     } catch (error) {
       if (response.headersSent) {
         response.destroy();

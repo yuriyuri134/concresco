@@ -1001,6 +1001,7 @@
         ...(r.dependency !== undefined ? { dependency: r.dependency } : {})
       }));
 
+    const itemsById = new Map((state.items || []).map(i => [i.id, i]));
     const incoming = new Map();
     const push = (target, itemId, via, dependency = false) => {
       if (!target || !itemId || target === itemId) return;
@@ -1051,7 +1052,7 @@
       for (const edge of incoming.get(src) || []) {
         if (visited.has(edge.itemId)) continue;
         visited.add(edge.itemId);
-        const target = state.items.find(i => i.id === edge.itemId);
+        const target = itemsById.get(edge.itemId);
         if (!target) continue;
         const latest = target.versions.at(-1);
         const entry = {
@@ -1081,16 +1082,28 @@
 
   function placements(state) {
     const rows = [];
+    const itemsById = new Map((state.items || []).map(i => [i.id, i]));
+    const openByKey = new Map();
+    for (const p of state.proposals || []) {
+      if (p.status !== 'open' || p.kind === 'bundle') continue;
+      const k = `${p.spaceId}\0${p.itemId}\0${p.base}`;
+      if (!openByKey.has(k)) openByKey.set(k, []);
+      openByKey.get(k).push(p.id);
+    }
     for (const s of state.spaces || []) {
       const head = s.structure?.revisions?.find(r => r.id === s.structure.head);
+      const partsByMember = new Map();
+      for (const p of head?.parts || []) {
+        for (const m of p.members || []) {
+          if (!partsByMember.has(m)) partsByMember.set(m, []);
+          partsByMember.get(m).push(p.name);
+        }
+      }
       for (const ref of s.refs || []) {
-        const item = state.items.find(i => i.id === ref.itemId);
+        const item = itemsById.get(ref.itemId);
         if (!item) continue;
-        const parts = (head?.parts || []).filter(p => p.members.includes(ref.itemId));
         const ver = item.versions.find(v => v.id === ref.versionId) || item.versions[0];
-        const openProposals = (state.proposals || [])
-          .filter(p => p.spaceId === s.id && p.itemId === ref.itemId && p.base === ref.versionId && p.status === 'open')
-          .map(p => p.id);
+        const openProposals = openByKey.get(`${s.id}\0${ref.itemId}\0${ref.versionId}`) || [];
         rows.push({
           space: s.name,
           spaceId: s.id,
@@ -1098,7 +1111,7 @@
           title: ver.title,
           version: ref.versionId,
           versionNumber: item.versions.indexOf(ver) + 1,
-          parts: parts.map(p => p.name),
+          parts: partsByMember.get(ref.itemId) || [],
           pending: openProposals
         });
       }
@@ -1124,15 +1137,31 @@
     const queries = [];
     const mappings = [];
     const staleRuns = [];
+    const spacesByItem = new Map();
+    for (const s of state.spaces || []) {
+      const entry = { id: s.id, name: s.name };
+      for (const ref of s.refs || []) {
+        if (!spacesByItem.has(ref.itemId)) spacesByItem.set(ref.itemId, []);
+        spacesByItem.get(ref.itemId).push(entry);
+      }
+    }
+    const relToCount = new Map();
+    for (const r of state.relations || []) {
+      relToCount.set(r.to, (relToCount.get(r.to) || 0) + 1);
+    }
+    const modelRefCount = new Map();
+    for (const x of state.items || []) {
+      const mId = x.versions.at(-1)?.payload?.modelRef?.itemId;
+      if (mId) modelRefCount.set(mId, (modelRefCount.get(mId) || 0) + 1);
+    }
 
     for (const item of state.items || []) {
       const latest = item.versions.at(-1);
       const pl = latest?.payload;
       if (!pl) continue;
-      const spaces = state.spaces.filter(s => s.refs.some(r => r.itemId === item.id)).map(s => ({ id: s.id, name: s.name }));
+      const spaces = spacesByItem.get(item.id) || [];
       if (modelTypes.has(pl.type)) {
-        const refCount = state.relations.filter(r => r.to === item.id).length +
-          state.items.filter(x => x.versions.at(-1)?.payload?.modelRef?.itemId === item.id).length;
+        const refCount = (relToCount.get(item.id) || 0) + (modelRefCount.get(item.id) || 0);
         const entry = {
           itemId: item.id, versionId: latest.id, title: latest.title, kind: item.kind,
           type: pl.type, spaces, refCount, versionCount: item.versions.length

@@ -6,7 +6,7 @@ import { allScopes } from './access.js';
 import {
   id, revision, recordInput, revisionInput, proposalInput, spaceInput,
   referenceInput, unreferenceInput, relationInput, calculationInput, decisionInput,
-  evaluateModelInput, saveRunInput
+  evaluateModelInput, saveRunInput, getWorkspaceIndex
 } from './workspace.js';
 import { WorkspaceError } from './store.js';
 import { connectWorkspace } from './client.js';
@@ -48,35 +48,29 @@ export function createMcpServer(app, profile='full') {
         }
       });
   }
+  const readSnap = () => (app.snapshotReadOnly ? app.snapshotReadOnly() : app.snapshot());
   // Pin the record, every space's decision and pending alternatives to one revision.
   async function readRecord(recordId) {
-    const { revision, state } = await app.snapshot();
-    const record = state.items.find(item => item.id === recordId);
+    const { revision, state } = await readSnap();
+    const idx = getWorkspaceIndex(state);
+    const record = idx.itemsById.get(recordId);
     if (!record) throw new WorkspaceError(404, 'not_found', 'Record not found.');
-    const adoptedIn = state.spaces.flatMap(space => {
-      const ref = space.refs.find(r => r.itemId === recordId);
-      return ref ? [{ spaceId: space.id, versionId: ref.versionId }] : [];
-    });
-    const proposals = state.proposals.filter(p => p.kind !== 'bundle' && p.itemId === recordId);
+    const adoptedIn = idx.adoptedInByItem.get(recordId) ?? [];
+    const proposals = idx.proposalsByItem.get(recordId) ?? [];
     const openProposals = proposals.filter(p => p.status === 'open')
       .map(({ id, spaceId, base, next }) => ({ proposalId: id, spaceId, base, candidate: next }));
     const citations = proposals.flatMap(p => (p.citations ?? []).map(c => ({
       proposalId: p.id, sourceVersionId: p.next, targetVersionId: c.versionId, stance: c.stance
     })));
-    const replies = state.items.flatMap(item => {
-      const reply = item.versions[0].replyTo;
-      return reply?.itemId === recordId
-        ? [{ itemId: item.id, targetVersionId: reply.versionId }] : [];
-    });
+    const replies = (idx.repliesByTarget.get(recordId) ?? []).map(({ itemId, targetVersionId }) => ({ itemId, targetVersionId }));
     return {
       revision, record,
       continuation: {
         ...(record.versions[0].replyTo?.stance === '与 Agent 讨论' ? {
-          researchSources: (record.versions[0].composition?.basis || []).map(({itemId,versionId}) => {
-            const source = state.items.find(i=>i.id===itemId)?.versions.find(v=>v.id===versionId);
-            return { itemId, versionId, title:source?.title, type:source?.payload?.type,
-              decisions:adoptedIn.map(({spaceId})=>({spaceId,current:state.spaces.find(s=>s.id===spaceId)
-                ?.refs.find(r=>r.itemId===itemId)?.versionId??null})) };
+          researchSources: (record.versions[0].composition?.basis || []).map(({ itemId, versionId }) => {
+            const source = idx.itemsById.get(itemId)?.versions.find(v => v.id === versionId);
+            return { itemId, versionId, title: source?.title, type: source?.payload?.type,
+              decisions: adoptedIn.map(({ spaceId }) => ({ spaceId, current: idx.spaceRefMaps.get(spaceId)?.get(itemId) ?? null })) };
           })
         } : {}),
         adoptedIn, openProposals, replyCount: replies.length, replies: replies.slice(0, 50),
@@ -85,22 +79,29 @@ export function createMcpServer(app, profile='full') {
     };
   }
   async function readSpace(spaceId) {
-    const { revision, state } = await app.snapshot();
-    const space = state.spaces.find(space => space.id === spaceId);
+    const { revision, state } = await readSnap();
+    const idx = getWorkspaceIndex(state);
+    const space = idx.spacesById.get(spaceId);
     if (!space) throw new WorkspaceError(404, 'not_found', 'Space not found.');
-    const shared = new Set(space.refs.map(r => r.itemId));
-    const related = state.proposals.filter(p => p.kind !== 'bundle' && p.status === 'open' && p.spaceId !== spaceId && shared.has(p.itemId));
-    return { revision, space, contributions: state.proposals.filter(p => p.spaceId === spaceId),
-      relatedCount: related.length, related: related.slice(0, 50).map(({id, spaceId, itemId, base, next}) => ({id, spaceId, itemId, base, next})) };
+    const related = [];
+    for (const ref of space.refs) {
+      const open = idx.openProposalsByItem.get(ref.itemId);
+      if (!open) continue;
+      for (const p of open) {
+        if (p.spaceId !== spaceId) related.push(p);
+      }
+    }
+    return { revision, space, contributions: idx.proposalsBySpace.get(spaceId) ?? [],
+      relatedCount: related.length, related: related.slice(0, 50).map(({ id, spaceId, itemId, base, next }) => ({ id, spaceId, itemId, base, next })) };
   }
   server.registerResource('workspace', 'concresco://workspace/overview',
     { title: 'Workspace overview', mimeType: json }, async uri => {
-      const { revision, state } = await app.snapshot();
+      const { revision, state } = await readSnap();
       return resource(uri, { revision, spaces: state.spaces.map(({ id, name }) => ({ id, name })), records: state.items.length });
     });
   server.registerResource('history', 'concresco://workspace/history',
     { title: 'Recent workspace events and last operation', mimeType: json }, async uri => {
-      const { revision, operation, state } = await app.snapshot();
+      const { revision, operation, state } = await readSnap();
       return resource(uri, { revision, operation, totalEvents: state.events.length, events: state.events.slice(0, 100) });
     });
   server.registerResource('schemas', 'concresco://workspace/schemas',
@@ -143,7 +144,7 @@ export function createMcpServer(app, profile='full') {
     });
   server.registerResource('record', new ResourceTemplate('concresco://workspace/records/{id}', {
     list: async () => {
-      const { state } = await app.snapshot();
+      const { state } = await readSnap();
       return {
         resources: state.items.slice(0, 50).map(item => ({
           uri: 'concresco://workspace/records/' + encodeURIComponent(item.id),
@@ -156,7 +157,7 @@ export function createMcpServer(app, profile='full') {
   async (uri, { id: key }) => resource(uri, await readRecord(id.parse(decodeParam(key)))));
   server.registerResource('space', new ResourceTemplate('concresco://workspace/spaces/{id}', {
     list: async () => {
-      const { state } = await app.snapshot();
+      const { state } = await readSnap();
       return {
         resources: state.spaces.slice(0, 50).map(space => ({
           uri: 'concresco://workspace/spaces/' + encodeURIComponent(space.id),
@@ -192,16 +193,18 @@ export function createMcpServer(app, profile='full') {
   });
   tool('concresco_workspace_overview', 'Read the current workspace revision, spaces summary, record count, and open proposal count.',
     {}, true, async () => {
-      const { revision, state } = await app.snapshot();
+      const { revision, state } = await readSnap();
+      const idx = getWorkspaceIndex(state);
       return {
         revision,
         spaces: state.spaces.map(({ id, name, refs }) => ({ id, name, recordCount: refs.length,
-          openProposals: state.proposals.filter(p => p.spaceId === id && p.status === 'open').length })),
-        researchQuestions: state.items.filter(i=>i.kind==='question'&&i.versions[0].replyTo?.stance==='与 Agent 讨论')
-          .slice(-25).reverse().map(i=>({id:i.id, title:i.versions[0].title, base:i.versions[0].id,
-            spaces:state.spaces.filter(s=>s.refs.some(r=>r.itemId===i.id)).map(s=>s.id),
-            answerCount:state.proposals.filter(p=>p.itemId===i.id).length})),
-        pending: state.proposals.filter(p => p.status === 'open').reverse().slice(0, 25)
+          openProposals: idx.openProposalsBySpace.get(id)?.length ?? 0 })),
+        researchQuestions: idx.researchQuestions.slice(-25).reverse().map(i => ({
+          id: i.id, title: i.versions[0].title, base: i.versions[0].id,
+          spaces: (idx.adoptedInByItem.get(i.id) ?? []).map(r => r.spaceId),
+          answerCount: idx.proposalsByItem.get(i.id)?.length ?? 0
+        })),
+        pending: idx.openProposals.slice(-25).reverse()
           .map(p => p.kind === 'bundle'
             ? {
                 id: p.id,
@@ -219,20 +222,21 @@ export function createMcpServer(app, profile='full') {
                 }
               }
             : { id: p.id, spaceId: p.spaceId, itemId: p.itemId, base: p.base, next: p.next, author: p.author }),
-        journeyCount: globalThis.ConcrescoDomain.journeys(state).length,
+        journeyCount: idx.getJourneys().length,
         records: state.items.length,
-        openProposals: state.proposals.filter(p => p.status === 'open').length
+        openProposals: idx.openProposals.length
       };
     });
 
   tool('concresco_list_journeys','Discover authored development accounts, including alternatives. Read the exact version via concresco_read_record. Use sourceItemId for backlinks.',
     { itemId:id.optional(),sourceItemId:id.optional(),offset:z.number().int().nonnegative().optional() },true,
     async ({itemId,sourceItemId,offset=0})=>{
-      const {revision,state}=await app.snapshot();
-      const rows=globalThis.ConcrescoDomain.journeys(state).filter(row=>{
+      const {revision,state}=await readSnap();
+      const idx=getWorkspaceIndex(state);
+      const rows=idx.getJourneys().filter(row=>{
         if(itemId&&row.itemId!==itemId)return false;
         if(!sourceItemId)return true;
-        const record=state.items.find(i=>i.id===row.itemId);
+        const record=idx.itemsById.get(row.itemId);
         const {steps}=record.versions.find(v=>v.id===row.versionId).journey;
         return steps.some(step=>step.sources.some(s=>s.kind==='record'&&s.itemId===sourceItemId));
       });
@@ -241,7 +245,7 @@ export function createMcpServer(app, profile='full') {
 
   tool('concresco_workspace_history', 'Read recent workspace provenance events and the latest operation.',
     { limit: z.number().int().min(1).max(200).optional() }, true, async ({ limit }) => {
-      const { revision, operation, state } = await app.snapshot();
+      const { revision, operation, state } = await readSnap();
       return { revision, operation, totalEvents: state.events.length, events: state.events.slice(0, limit ?? 50) };
     });
   tool('concresco_search', 'Search up to 50 records and separately 50 open candidates including bundles. Use proposalId with concresco_compare_contribution. versionId is the newest match, not necessarily adopted. Use concresco_read_record to check space decisions.',
@@ -259,22 +263,25 @@ export function createMcpServer(app, profile='full') {
       limit: z.number().int().min(1).max(500).optional(),
       offset: z.number().int().min(0).optional()
     }, true, async ({ itemId, spaceId, framework, typePrefix, limit = 200, offset = 0 }) => {
-      const { revision, state } = await app.snapshot();
+      const { revision, state } = await readSnap();
+      const idx = getWorkspaceIndex(state);
       let spaceRefs = null;
       if (spaceId !== undefined) {
-        const space = state.spaces.find(s => s.id === spaceId);
-        if (!space) throw new WorkspaceError(404, 'not_found', 'Space not found.');
-        spaceRefs = new Set(space.refs.map(r => r.itemId));
+        spaceRefs = idx.spaceRefMaps.get(spaceId);
+        if (!spaceRefs) throw new WorkspaceError(404, 'not_found', 'Space not found.');
       }
-      const filtered = state.relations
-        .filter(r => {
-          if (itemId !== undefined && r.from !== itemId && r.to !== itemId) return false;
-          if (spaceRefs && (!spaceRefs.has(r.from) || !spaceRefs.has(r.to))) return false;
-          if (framework !== undefined && r.framework !== framework) return false;
-          if (typePrefix !== undefined && !String(r.type || '').startsWith(typePrefix)) return false;
-          return true;
-        })
-        .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+      const source = itemId !== undefined
+        ? (idx.relationsByEndpoint.get(itemId) ?? [])
+        : framework !== undefined
+          ? (idx.relationsByFramework.get(framework) ?? [])
+          : idx.sortedRelations;
+      const filtered = source.filter(r => {
+        if (itemId !== undefined && r.from !== itemId && r.to !== itemId) return false;
+        if (spaceRefs && (!spaceRefs.has(r.from) || !spaceRefs.has(r.to))) return false;
+        if (framework !== undefined && r.framework !== framework) return false;
+        if (typePrefix !== undefined && !String(r.type || '').startsWith(typePrefix)) return false;
+        return true;
+      });
       const page = filtered.slice(offset, offset + limit);
       const truncated = offset + page.length < filtered.length;
       return {
@@ -297,15 +304,10 @@ export function createMcpServer(app, profile='full') {
   tool('concresco_list_responses', 'Find replies to a record or exact version. Read a returned record to see its full text.',
     { itemId: id, versionId: id.optional(), offset: z.number().int().nonnegative().optional() }, true,
     async ({ itemId, versionId, offset = 0 }) => {
-      const { revision, state } = await app.snapshot();
-      const replies = state.items.filter(i => {
-        const target = i.versions[0].replyTo;
-        return target?.itemId === itemId && (!versionId || target.versionId === versionId);
-      });
-      return { revision, total: replies.length, replies: replies.slice(offset, offset + 50).map(i => {
-        const { id: versionId, author, at, replyTo } = i.versions[0];
-        return { itemId: i.id, versionId, author, at, stance: replyTo.stance, stepId:replyTo.stepId, targetVersionId: replyTo.versionId };
-      }) };
+      const { revision, state } = await readSnap();
+      const all = getWorkspaceIndex(state).repliesByTarget.get(itemId) ?? [];
+      const replies = versionId ? all.filter(r => r.targetVersionId === versionId) : all;
+      return { revision, total: replies.length, replies: replies.slice(offset, offset + 50) };
     });
   tool('concresco_create_record', 'Create a record (write scope). Optional replyTo pins a response to an exact version. Supply both quote and start (UTF-16 offset in LF-normalized body), or stepId for a journey step, or omit all for a whole version.',
     recordInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRecord(revision, data));
