@@ -35,15 +35,22 @@ export function createMcpServer(app, profile='full') {
   function resource(uri, data) {
     return { contents: [{ uri: uri.href, mimeType: json, text: JSON.stringify(data) }] };
   }
+  const destructiveTools = new Set(['concresco_unreference', 'concresco_decide_contribution']);
   function tool(name, description, inputSchema, readOnlyHint, action) {
     if(profile==='self' && !selfTools.has(name)) return;
-    server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint, destructiveHint: false } },
+    server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint, destructiveHint: destructiveTools.has(name) } },
       async input => {
         try {
           const data = await action(input);
           return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
         } catch (error) {
-          const data = { code: error.code || 'workspace_error', message: error.message, details: error.details };
+          const known = error instanceof WorkspaceError || (typeof error?.status === 'number' && typeof error?.code === 'string');
+          if (!known) console.error(error);
+          const data = {
+            code: known ? (error.code || 'workspace_error') : 'internal_error',
+            message: known ? error.message : 'The workspace could not complete the request.',
+            ...(known && error.details !== undefined ? { details: error.details } : {})
+          };
           return { isError: true, content: [{ type: 'text', text: JSON.stringify(data) }] };
         }
       });
@@ -78,7 +85,7 @@ export function createMcpServer(app, profile='full') {
       }
     };
   }
-  async function readSpace(spaceId) {
+  async function readSpace(spaceId, { limit = 200, offset = 0 } = {}) {
     const { revision, state } = await readSnap();
     const idx = getWorkspaceIndex(state);
     const space = idx.spacesById.get(spaceId);
@@ -91,7 +98,11 @@ export function createMcpServer(app, profile='full') {
         if (p.spaceId !== spaceId) related.push(p);
       }
     }
-    return { revision, space, contributions: idx.proposalsBySpace.get(spaceId) ?? [],
+    const allContribs = idx.proposalsBySpace.get(spaceId) ?? [];
+    const contributions = allContribs.slice(offset, offset + limit);
+    return { revision, space, contributionTotal: allContribs.length,
+      contributionsTruncated: offset + contributions.length < allContribs.length,
+      contributions,
       relatedCount: related.length, related: related.slice(0, 50).map(({ id, spaceId, itemId, base, next }) => ({ id, spaceId, itemId, base, next })) };
   }
   server.registerResource('workspace', 'concresco://workspace/overview',
@@ -167,7 +178,7 @@ export function createMcpServer(app, profile='full') {
       };
     }
   }), { title: 'Space, references and structure history', mimeType: json },
-  async (uri, { id }) => resource(uri, await readSpace(decodeParam(id))));
+  async (uri, { id: key }) => resource(uri, await readSpace(id.parse(decodeParam(key)))));
   server.registerPrompt('enter_workspace', { description: 'Orient yourself in a Concresco workspace.' },
     () => ({ messages: [{ role: 'user', content: {
       type: 'text', text: 'Read concresco://workspace/overview. Follow the relevant space and record resources, retaining exact version IDs for citations and contributions.'
@@ -218,6 +229,7 @@ export function createMcpServer(app, profile='full') {
                   relations: p.bundle.relations?.length ?? 0,
                   relationUpdates: p.bundle.relationUpdates?.length ?? 0,
                   placements: p.bundle.placements?.length ?? 0,
+                  partLinks: p.bundle.partLinks?.length ?? 0,
                   checks: p.bundle.checks?.length ?? 0
                 }
               }
@@ -252,8 +264,9 @@ export function createMcpServer(app, profile='full') {
     { query: id.optional() }, true, ({ query }) => app.search(query));
   tool('concresco_read_record', 'Read a record with its versions, space decisions, open proposals, and up to 50 replies and 50 proposal citations.',
     { id }, true, ({ id }) => readRecord(id));
-  tool('concresco_read_space', 'Read a space, its references, structure history, and proposals.',
-    { id }, true, ({ id }) => readSpace(id));
+  tool('concresco_read_space', 'Read a space, its references, structure history, and paginated proposals.',
+    { id, limit: z.number().int().min(1).max(500).optional(), offset: z.number().int().min(0).optional() }, true,
+    ({ id, limit, offset }) => readSpace(id, { limit, offset }));
   tool('concresco_list_relations', 'List explicit relations with deterministic ID ordering, optional filters (itemId, spaceId where both endpoints are in the space refs, exact framework, typePrefix), and explicit pagination metadata (total, returned, offset, limit, truncated, nextOffset).',
     {
       itemId: id.optional(),
@@ -321,7 +334,7 @@ export function createMcpServer(app, profile='full') {
     referenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.reference(revision, data));
   tool('concresco_unreference', 'Remove a record reference from a space after ensuring it is not in the adopted space structure.',
     unreferenceInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.unreference(revision, data));
-  tool('concresco_create_relation', 'Create an explicit typed relation between two distinct records. Optional framework/conditions/basis carry relation context; dependency:true marks a dependency edge for impact analysis (default from depends on to, or dependencyDirection "to-depends-on-from" for flow-typed relations).',
+  tool('concresco_create_relation', 'Create an explicit typed relation between two records (self-loops with from===to require non-empty conditions or basis). Optional framework/conditions/basis carry relation context; dependency:true marks a dependency edge for impact analysis (default from depends on to, or dependencyDirection "to-depends-on-from" for flow-typed relations).',
     relationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.createRelation(revision, data));
   tool('concresco_run_calculation', 'Run a bounded table calculation (summary or multiplier) on an exact input version.',
     calculationInput.extend({ revision }).shape, false, ({ revision, ...data }) => app.runCalculation(revision, data));
@@ -341,6 +354,8 @@ export function createMcpServer(app, profile='full') {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const profile = process.env.CONCRESCO_MCP_PROFILE || 'full';
+  if (!['full', 'self'].includes(profile)) throw Error('Unknown MCP profile: ' + profile);
   const workspace = connectWorkspace(process.env);
-  serveStdio(() => createMcpServer(workspace, process.env.CONCRESCO_MCP_PROFILE));
+  serveStdio(() => createMcpServer(workspace, profile));
 }

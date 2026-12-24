@@ -1,10 +1,11 @@
-export function mountSpaceChat({context,request,draft,css,onCommit}){
+export function mountSpaceChat({context,meta,request,draft,css,onCommit}){
   if(document.getElementById('space-chat-panel'))return
+  const getMeta=meta||context
   const style=document.createElement('link')
   style.rel='stylesheet';style.href=css;document.head.append(style)
   const panel=document.createElement('div')
   panel.id='space-chat-panel'
-  panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" aria-live="polite"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label> <label title="仅本轮，允许查找、计算、创建分支、保存空间笔记和准备草稿"><input type="checkbox" id="sc-allow">允许空间操作</label><select id="sc-access" aria-label="研究库权限" style="max-width:100%;font-size:12px" disabled><option value="">仅对话与笔记</option><option value="read">读取当前空间</option><option value="write">读写当前空间</option><option value="global">读写整个研究库</option></select><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
+  panel.innerHTML='<button id="sc-launch" type="button">◌ 空间对话</button><section id="sc-sheet" aria-label="空间对话" hidden><div class="sc-row"><strong>空间对话</strong><small>本机 Codex</small><button id="sc-close" aria-label="收起空间对话">收起</button></div><div class="sc-row"><select id="sc-target" aria-label="对话空间"></select><button id="sc-follow">跟随页面</button><button id="sc-new">新分支</button></div><div id="sc-branch" class="sc-row" hidden><input aria-label="分支名称" maxlength="50" placeholder="分支名称"><button id="sc-create">创建</button><button id="sc-cancel">取消</button></div><details id="sc-info"><summary id="sc-source"></summary><pre id="sc-preview"></pre></details><div id="sc-log" role="log" aria-live="off"></div><div id="sc-status" role="status"></div><div id="sc-compose"><label><input id="sc-attach" type="checkbox" checked>附上当前材料</label> <label title="仅本轮，允许查找、计算、创建分支、保存空间笔记和准备草稿"><input type="checkbox" id="sc-allow">允许空间操作</label><select id="sc-access" aria-label="研究库权限" style="max-width:100%;font-size:12px" disabled><option value="">仅对话与笔记</option><option value="read">读取当前空间</option><option value="write">读写当前空间</option><option value="global">读写整个研究库</option></select><button id="sc-quote" hidden></button><textarea id="sc-input" rows="3" maxlength="6000" placeholder="问当前材料，或交给子空间研究…" aria-label="给空间 Agent 发消息"></textarea><div class="sc-row"><button id="sc-delegate">委派给当前子空间</button><button id="sc-stop" hidden>停止</button><button id="sc-send">发送</button></div></div></section>'
   document.body.append(panel)
   const el=s=>panel.querySelector('#sc-'+s), log=el('log'),input=el('input'),status=el('status'),select=el('target')
   const localRequests=new Set(),synced=new Set()
@@ -40,8 +41,12 @@ export function mountSpaceChat({context,request,draft,css,onCommit}){
     if(onCommit){
       const changed=data.rows.filter(r=>localRequests.has(r.inReplyTo||r.id)&&r.status!=='running'&&r.actions?.some(a=>a.saved)&&!synced.has(r.inReplyTo||r.id))
       if(changed.length){
-        for(const r of changed)synced.add(r.inReplyTo||r.id)
-        Promise.resolve(onCommit()).then(note=>{if(note)status.textContent=note}).catch(()=>{status.textContent='研究库已写入，页面同步失败。请保存当前编辑后刷新。'})
+        const ids=changed.map(r=>r.inReplyTo||r.id)
+        for(const id of ids)synced.add(id)
+        Promise.resolve(onCommit()).then(note=>{if(note)status.textContent=note}).catch(()=>{
+          for(const id of ids)synced.delete(id)
+          status.textContent='研究库已写入，页面同步失败。请保存当前编辑后刷新。'
+        })
       }
     }
     shown=data
@@ -67,7 +72,7 @@ export function mountSpaceChat({context,request,draft,css,onCommit}){
     el('stop').hidden=!running;el('send').disabled=!!running||posting
     el('delegate').hidden=data.id!=='main'||here==='main'
     el('delegate').disabled=posting||!!data.rooms.find(r=>r.id===here)?.running
-    const fingerprint=JSON.stringify([data.id,here,data.rooms.map(r=>r.id),data.rows])
+    const fingerprint=JSON.stringify([data.id,here,data.rooms.map(r=>r.id),data.notes||[],data.rows])
     if(last===fingerprint)return
     const bottom=!last||log.scrollTop+log.clientHeight>=log.scrollHeight-70
     const old=log.scrollTop;last=fingerprint
@@ -146,8 +151,8 @@ export function mountSpaceChat({context,request,draft,css,onCommit}){
   }
   async function refresh(){
     clearTimeout(timer)
-    if(!open)return
-    const ctx=context(),ticket=++seq
+    if(!open||document.hidden)return
+    const ctx=getMeta(),ticket=++seq
     if(previous&&seenScope!==ctx.scope)resetAccess()
     if(previous&&target!=='here'&&seenScope!==ctx.scope){
       el('attach').checked=false
@@ -161,20 +166,22 @@ export function mountSpaceChat({context,request,draft,css,onCommit}){
     }
     seenScope=ctx.scope
     el('source').textContent=(el('attach').checked?'随消息发送 · ':'未附材料 · ')+ctx.source
-    el('preview').textContent=ctx.evidence||'当前没有已选材料'
+    if(el('info').open)el('preview').textContent=context().evidence||'当前没有已选材料'
     try{
       const data=await request({op:'list',scope:ctx.scope,target})
       if(ticket!==seq)return
       if(data.error)throw Error(data.error)
       draw(data,ctx)
     }catch(e){status.textContent=e.message}
-    finally{if(ticket===seq&&open)timer=setTimeout(refresh,shown?.rooms.some(r=>r.running)?650:1700)}
+    finally{if(ticket===seq&&open&&!document.hidden)timer=setTimeout(refresh,shown?.rooms.some(r=>r.running)?650:1700)}
   }
   function toggle(value){
     open=value;el('sheet').hidden=!value;el('launch').hidden=value
     document.body.classList.toggle('sc-open',value)
-    if(open){refresh();input.focus()}else{clearTimeout(timer);seq++}
+    if(open){refresh();input.focus()}else{clearTimeout(timer);seq++;el('launch').focus()}
   }
+  el('info').ontoggle=()=>{if(el('info').open)el('preview').textContent=context().evidence||'当前没有已选材料'}
+  document.addEventListener('visibilitychange',()=>{if(open&&!document.hidden)refresh();else clearTimeout(timer)})
   el('launch').onclick=()=>toggle(true);el('close').onclick=()=>toggle(false)
   el('follow').onclick=()=>switchTo('here')
   el('attach').onchange=refresh

@@ -161,7 +161,7 @@ test('browser rejects stale concurrent writes without data loss and previews JSO
     assert.equal(concrescoSpace.structure.head, lastStructProposal.revisionId);
 
     await page.getByRole('button', { name: '引用记录' }).click();
-    await page.getByLabel('记录及版本').selectOption('transfer|transfer-v1');
+    await page.getByLabel('记录及版本').selectOption(JSON.stringify(['transfer', 'transfer-v1']));
     await page.getByRole('button', { name: '引用', exact: true }).click();
     await page.getByRole('status').getByText('已引用原记录。').waitFor();
     const afterLink = await ownerApi.snapshot();

@@ -90,7 +90,6 @@ function accessFacade(workspace, actor) {
 async function api(workspace, actor, request, url) {
   const path = url.pathname.slice('/api/v1'.length);
   if (request.method === 'GET') {
-    if (path === '/workspace') return workspace.snapshot(actor);
     if (path === '/revision') return workspace.head(actor);
     if (path === '/bridges') return workspace.bridges(actor);
     const impactId = pathId('/impact/', path);
@@ -129,6 +128,26 @@ async function api(workspace, actor, request, url) {
   throw new WorkspaceError(404, 'not_found', 'Unknown application endpoint.');
 }
 
+async function enforceMaxBody(request, limit) {
+  let seen = 0;
+  const onData = chunk => {
+    seen += chunk.length;
+    if (seen > limit) {
+      request.off('data', onData);
+      request.destroy(new WorkspaceError(413, 'request_too_large', 'MCP request exceeds 16 MiB.'));
+    }
+  };
+  request.on('data', onData);
+  return () => request.off('data', onData);
+}
+
+function parsePort(raw) {
+  const value = Number(raw ?? 8000);
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw Error('Invalid CONCRESCO_PORT: ' + raw);
+  }
+  return value;
+}
 function parseCookie(header, name) {
   if (typeof header !== 'string') return '';
   for (const part of header.split(';')) {
@@ -163,14 +182,20 @@ export async function startServer({
   const server = createServer(async (request, response) => {
     try {
       const port = server.address().port;
-      const address = request.headers.host;
+      const address = (request.headers.host || '').toLowerCase();
       if (!['127.0.0.1:' + port, 'localhost:' + port].includes(address) ||
-          request.headers.origin && request.headers.origin !== 'http://' + address) {
+          request.headers.origin && request.headers.origin.toLowerCase() !== 'http://' + address) {
         throw new WorkspaceError(403, 'invalid_origin', 'Use the service’s loopback address.');
       }
-      const url = new URL(request.url, 'http://' + address);
+      let url;
+      try {
+        url = new URL(request.url, 'http://' + address);
+      } catch {
+        throw new WorkspaceError(400, 'invalid_url', 'Invalid request URL.');
+      }
       response.setHeader('Cache-Control', 'no-store');
       response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.setHeader('Referrer-Policy', 'no-referrer');
       response.setHeader('Content-Security-Policy',
         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'");
       if (url.pathname.startsWith('/api/v1/') || url.pathname === '/mcp') {
@@ -182,6 +207,11 @@ export async function startServer({
           if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
             throw new WorkspaceError(403, 'invalid_origin', 'Cross-site requests are not allowed.');
           }
+          if (request.method !== 'GET' && request.method !== 'HEAD' &&
+              request.headers.origin?.toLowerCase() !== 'http://' + address &&
+              fetchSite !== 'same-origin') {
+            throw new WorkspaceError(403, 'invalid_origin', 'Same-origin verification is required for state-changing requests.');
+          }
           actor = { id: browserActor, scopes: allScopes };
         } else {
           actor = await authenticate(access, undefined);
@@ -190,18 +220,29 @@ export async function startServer({
           if (Number(request.headers['content-length']) > maxBody) {
             throw new WorkspaceError(413, 'request_too_large', 'MCP request exceeds 16 MiB.');
           }
-          await identity.run(actor, () => mcp(request, response));
+          const detachLimit = await enforceMaxBody(request, maxBody);
+          try {
+            await identity.run(actor, () => mcp(request, response));
+          } finally {
+            detachLimit();
+          }
         } else {
           const path = url.pathname.slice('/api/v1'.length);
           if (path === '/agent' || path.startsWith('/agent/')) {
             // Triggering a metered external service is reserved to the local browser.
             if (request.headers.authorization || !hasValidBrowserSession(request) ||
-                (request.method === 'POST' && request.headers.origin !== 'http://' + address)) {
+                (request.method === 'POST' && request.headers.origin?.toLowerCase() !== 'http://' + address)) {
               throw new WorkspaceError(403, 'local_only', '仅本机浏览器会话可以使用此通道。');
             }
             const body = request.method === 'POST' ? await readJson(request) : undefined;
-            if(path==='/agent/space-chat' && request.method==='POST') json(response,200,chat(body));
-            else json(response, 200, await routeAgent(workspace, actor, path, request.method, body));
+            if (path === '/agent/space-chat' && request.method === 'POST') {
+              const out = await chat(body);
+              if (chat.flush) await chat.flush();
+              const status = out?.error ? (/仍在回答|冲突/.test(out.error) ? 409 : 400) : 200;
+              json(response, status, out);
+            } else {
+              json(response, 200, await routeAgent(workspace, actor, path, request.method, body));
+            }
           } else if (request.method === 'GET' && path === '/workspace') {
             const { buffer } = await workspace.snapshotBuffer(actor);
             response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -223,11 +264,12 @@ export async function startServer({
       const assetUrl = new URL('../' + file, import.meta.url);
       const info = await stat(assetUrl);
       const cached = assetCache.get(url.pathname);
-      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs &&
+          cached.size === info.size && cached.ino === info.ino) {
         response.end(cached.buffer);
       } else {
         const buffer = await readFile(assetUrl);
-        assetCache.set(url.pathname, { mtimeMs: info.mtimeMs, size: info.size, buffer });
+        assetCache.set(url.pathname, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, buffer });
         response.end(buffer);
       }
     } catch (error) {
@@ -251,6 +293,10 @@ export async function startServer({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { origin } = await startServer({ ...runtimePaths(), port: Number(process.env.CONCRESCO_PORT ?? 8000) });
+  const { server, origin } = await startServer({ ...runtimePaths(), port: parsePort(process.env.CONCRESCO_PORT) });
+  server.on('error', err => console.error('Server error:', err));
+  const shutdown = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 5000).unref(); };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   console.log('Concresco: ' + origin);
 }

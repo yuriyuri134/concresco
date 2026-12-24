@@ -165,8 +165,7 @@
     clamp: { min: 3, max: 3, fn: (x, lo, hi) => Math.max(lo, Math.min(hi, x)) }
   };
 
-  function evaluateExpression(expr, env = {}) {
-    const ast = parseExpression(expr);
+  function evaluateAst(ast, env = {}) {
     let steps = 0;
     const ensureFinite = v => {
       if (typeof v === 'boolean') return v;
@@ -218,7 +217,7 @@
             assert(n.args.length === 3, 'if 函数需要 3 个参数：if(条件, 真值, 假值)。');
             return ev(n.args[0]) ? ev(n.args[1]) : ev(n.args[2]);
           }
-          const spec = EXPR_FUNCS[n.name];
+          const spec = Object.hasOwn(EXPR_FUNCS, n.name) ? EXPR_FUNCS[n.name] : null;
           assert(spec, '不支持的函数：' + n.name);
           assert(n.args.length >= spec.min && n.args.length <= spec.max, `函数 ${n.name} 参数个数错误。`);
           const vals = n.args.map(a => asNum(ev(a)));
@@ -228,6 +227,10 @@
       }
     }
     return ev(ast);
+  }
+
+  function evaluateExpression(expr, env = {}) {
+    return evaluateAst(parseExpression(expr), env);
   }
 
   function checkStateModel(m) {
@@ -276,8 +279,8 @@
     return { different: false, path: [queue[0]], checked: queue.length };
   }
 
-  function describeStateModel(m) {
-    const { different, path, checked } = exploreStateModel(m);
+  function describeStateModel(m, explored = null) {
+    const { different, path, checked } = explored || exploreStateModel(m);
     const [a, b] = path.at(-1).pair.map(j => m.rows[j][1]);
     const steps = path.slice(1).map(p => m.actions[p.via]).join('、');
     const title = m.pair.map(i => m.rows[i][0]).join(' 和 ');
@@ -293,7 +296,7 @@
       ...(Array.isArray(override.pair) ? { pair: override.pair.slice() } : {})
     };
     const res = exploreStateModel(merged);
-    const summary = describeStateModel(merged);
+    const summary = describeStateModel(merged, res);
     return {
       ...res,
       pair: merged.pair,
@@ -419,7 +422,7 @@
         predicateError = '条件谓词不能超过 200 字符。';
       } else {
         try {
-          parseExpression(predicate);
+          const ast = parseExpression(predicate);
           const hits = [];
           for (const e of p.entities) {
             const env = { year };
@@ -428,7 +431,7 @@
               if (typeof v === 'number' && Number.isFinite(v)) env[m.id] = v;
             }
             try {
-              if (Boolean(evaluateExpression(predicate, env))) hits.push(e.id);
+              if (Boolean(evaluateAst(ast, env))) hits.push(e.id);
             } catch (err) {
               if (err.code === 'missing_var') continue;
               throw err;
@@ -486,14 +489,31 @@
       return [{ entityId: e.id, entityName: e.name, action: sign > 0 ? 'add' : 'remove', values: vals }];
     });
 
+    const beforeStats = compareMetrics.map(m => {
+      let count = 0;
+      let total = 0;
+      for (const id of scope) {
+        const val = entityMap.get(id)?.values?.[m.id]?.[yIdx];
+        if (val !== null && val !== undefined && Number.isFinite(val)) { total += val; count++; }
+      }
+      return { count, total, rounded: count ? round(total) : null };
+    });
     const flips = p.entities.flatMap(e => {
       const has = scopeSet.has(e.id);
       if (has && scope.length === 1) return [];
-      const nextScope = has ? scope.filter(id => id !== e.id) : p.entities.map(x => x.id).filter(id => scopeSet.has(id) || id === e.id);
-      const before = compareMetrics.map(m => sumFor(scope, m.id, yIdx));
-      const after = compareMetrics.map(m => sumFor(nextScope, m.id, yIdx));
-      const flipCount = before.filter((v, i) => v !== null && after[i] !== null && v * after[i] < 0).length;
+      const delta = has ? -1 : 1;
+      const flipCount = compareMetrics.reduce((acc, m, i) => {
+        const b = beforeStats[i];
+        if (b.rounded === null) return acc;
+        const val = e.values?.[m.id]?.[yIdx];
+        const hasVal = val !== null && val !== undefined && Number.isFinite(val);
+        const nextCount = b.count + (hasVal ? delta : 0);
+        if (!nextCount) return acc;
+        const nextRounded = round(b.total + (hasVal ? delta * val : 0));
+        return acc + (b.rounded * nextRounded < 0 ? 1 : 0);
+      }, 0);
       if (!flipCount) return [];
+      const nextScope = has ? scope.filter(id => id !== e.id) : p.entities.map(x => x.id).filter(id => scopeSet.has(id) || id === e.id);
       return [{ entityId: e.id, entityName: e.name, action: has ? 'remove' : 'add', nextScope, flipCount }];
     });
 
@@ -671,6 +691,7 @@
     assert(state.items.some(i => i.id === startItemId), '起点记录不存在。');
     const edges = allQueryEdges(state);
     let rows = [[startItemId]];
+    let truncated = false;
     for (const step of steps) {
       assert(typeof step === 'string' && (step.startsWith('正') || step.startsWith('反')), '无效查询步骤。');
       const inverse = step.startsWith('反');
@@ -688,7 +709,9 @@
           if (!next.has(to)) next.set(to, [...row, to]);
         }
       }
-      rows = [...next.values()].slice(0, 200);
+      const vals = [...next.values()];
+      if (vals.length > 200) truncated = true;
+      rows = vals.slice(0, 200);
     }
     const itemTitle = id => state.items.find(i => i.id === id)?.versions.at(-1)?.title || id;
     return {
@@ -696,7 +719,8 @@
       steps: steps.slice(),
       paths: rows,
       count: rows.length,
-      summary: `从「${itemTitle(startItemId)}」出发，经「${steps.join(' → ')}」找到 ${rows.length} 个对象。`
+      ...(truncated ? { truncated: true } : {}),
+      summary: `从「${itemTitle(startItemId)}」出发，经「${steps.join(' → ')}」找到 ${rows.length} 个对象${truncated ? '（已截断至前 200 条）' : ''}。`
     };
   }
 
@@ -890,6 +914,15 @@
       assert(Array.isArray(p.inputRefs) && p.inputRefs.length <= 12 && p.inputRefs.every(isRef), 'inputRefs 格式无效。');
     }
     assert(isObj(p.params), '运行参数必须为对象。');
+    const checkDepth = (val, depth) => {
+      if (depth > 6) return false;
+      if (!val || typeof val !== 'object') return true;
+      const keys = Object.keys(val);
+      if (depth === 0 && keys.length > 64) return false;
+      for (let i = 0; i < keys.length; i++) if (!checkDepth(val[keys[i]], depth + 1)) return false;
+      return true;
+    };
+    assert(checkDepth(p.params, 0) && JSON.stringify(p.params).length <= 32_768, '运行参数超出大小或深度限制。');
     assert(isStr(p.summary, 1, 2000), '运行摘要不能为空。');
     assert(isObj(p.result), '运行结果必须为对象。');
     assert(isStr(p.at, 1, 80), '运行时间缺失。');
@@ -943,11 +976,13 @@
     }
   }
 
-  function checkRunFreshness(state, runPayload, spaceId = null) {
+  function checkRunFreshness(state, runPayload, spaceId = null, lookups = null) {
     const reasons = [];
-    const modelItem = state.items.find(i => i.id === runPayload?.modelRef?.itemId);
+    const getItem = id => lookups?.itemsById ? lookups.itemsById.get(id) : state.items.find(i => i.id === id);
+    const getSpace = id => lookups?.spacesById ? lookups.spacesById.get(id) : state.spaces.find(s => s.id === id);
+    const modelItem = getItem(runPayload?.modelRef?.itemId);
     const currentModelVersionId = modelItem?.versions?.at(-1)?.id || null;
-    const space = spaceId ? state.spaces.find(s => s.id === spaceId) : null;
+    const space = spaceId ? getSpace(spaceId) : null;
     const adoptedModelVersionId = space?.refs?.find(r => r.itemId === runPayload?.modelRef?.itemId)?.versionId || null;
 
     if (!modelItem) {
@@ -959,15 +994,17 @@
       if (adoptedModelVersionId && adoptedModelVersionId !== runPayload.modelRef.versionId) {
         reasons.push('所在空间采用了其他模型版本');
       }
-      const savedModel = modelItem.versions.find(v => v.id === runPayload.modelRef.versionId)?.payload;
-      const latestModel = modelItem.versions.at(-1)?.payload;
-      if (savedModel && latestModel && JSON.stringify(savedModel) !== JSON.stringify(latestModel)) {
-        if (!reasons.includes('模型已有新版本')) reasons.push('模型规则已变化');
+      if (!reasons.includes('模型已有新版本')) {
+        const savedModel = modelItem.versions.find(v => v.id === runPayload.modelRef.versionId)?.payload;
+        const latestModel = modelItem.versions.at(-1)?.payload;
+        if (savedModel && latestModel && JSON.stringify(savedModel) !== JSON.stringify(latestModel)) {
+          reasons.push('模型规则已变化');
+        }
       }
     }
 
     for (const ir of runPayload?.inputRefs || []) {
-      const inp = state.items.find(i => i.id === ir.itemId);
+      const inp = getItem(ir.itemId);
       if (!inp) {
         reasons.push(`输入记录 ${ir.itemId} 不存在`);
         continue;
@@ -1047,8 +1084,8 @@
       }
     }
 
-    while (queue.length) {
-      const { id: src, depth } = queue.shift();
+    for (let qi = 0; qi < queue.length; qi++) {
+      const { id: src, depth } = queue[qi];
       for (const edge of incoming.get(src) || []) {
         if (visited.has(edge.itemId)) continue;
         visited.add(edge.itemId);
@@ -1067,7 +1104,7 @@
           payloadType: latest.payload?.type || null
         };
         if (latest.payload?.type === 'run') {
-          const fresh = checkRunFreshness(state, latest.payload);
+          const fresh = checkRunFreshness(state, latest.payload, null, { itemsById });
           entry.stale = fresh.stale;
           entry.reasons = fresh.reasons;
           if (fresh.stale) staleRuns.push(entry);
@@ -1155,6 +1192,7 @@
       if (mId) modelRefCount.set(mId, (modelRefCount.get(mId) || 0) + 1);
     }
 
+    const itemsById = new Map((state.items || []).map(i => [i.id, i]));
     for (const item of state.items || []) {
       const latest = item.versions.at(-1);
       const pl = latest?.payload;
@@ -1178,7 +1216,7 @@
           spaces
         });
       } else if (pl.type === 'run') {
-        const fresh = checkRunFreshness(state, pl);
+        const fresh = checkRunFreshness(state, pl, null, { itemsById });
         if (fresh.stale) {
           staleRuns.push({
             itemId: item.id, versionId: latest.id, title: latest.title,
@@ -1218,14 +1256,6 @@
     }
     return null;
   }
-
-  globalThis.Inquiry = Object.freeze({
-    check: checkStateModel,
-    explore: exploreStateModel,
-    describe: describeStateModel,
-    lamps: lampsTemplate,
-    spaces: spacesTemplate
-  });
 
   globalThis.ConcrescoModels = Object.freeze({
     PAYLOAD_TYPES,

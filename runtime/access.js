@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { WorkspaceError } from './store.js';
@@ -14,7 +14,8 @@ export function runtimePaths(env = process.env) {
 }
 
 export async function createCredential(directory, participant, scopes) {
-  if (typeof participant !== 'string' || !participant.trim() || participant.length > 80) {
+  const name = typeof participant === 'string' ? participant.trim() : '';
+  if (!name || name.length > 80) {
     throw Error('A participant name of up to 80 characters is required.');
   }
   if (!scopes.length || scopes.some(scope => !allScopes.includes(scope))) throw Error('Unknown permission.');
@@ -22,9 +23,21 @@ export async function createCredential(directory, participant, scopes) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const destination = join(directory, digest(token) + '.json');
   const temporary = join(directory, randomUUID() + '.tmp');
-  const actor = { id: participant, scopes: [...new Set(scopes)] };
-  await writeFile(temporary, JSON.stringify(actor) + '\n', { flag: 'wx', mode: 0o600 });
-  await rename(temporary, destination);
+  const actor = { id: name, scopes: [...new Set(scopes)] };
+  const handle = await open(temporary, 'wx', 0o600);
+  let moved = false;
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(actor) + '\n', 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, destination);
+    moved = true;
+  } finally {
+    if (!moved) await unlink(temporary).catch(() => {});
+  }
   return token;
 }
 
@@ -37,7 +50,7 @@ export async function authenticate(directory, header) {
         !actor.scopes.every(scope => allScopes.includes(scope))) throw unauthorized();
     return actor;
   } catch (error) {
-    if (error.code === 'ENOENT') throw unauthorized();
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) throw unauthorized();
     throw error;
   }
 }

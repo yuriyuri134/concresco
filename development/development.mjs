@@ -1,31 +1,19 @@
-import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
-  appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
-  readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync
+  existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Server } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
+import {
+  acquireLock, baseMetadata as metadata, check, chunkUtf16, cleanEnv, editablePaths,
+  maxSize, page, pathSchema as path, prefix, readSource, Rejection, releaseLock,
+  replaceFile as replace, revision, safeAudit, safeDockerMountSource, searchSnapshots,
+  sha, snapshot, suiteFiles, verifyCredentialFile
+} from './core.mjs';
 
-const sha = value => createHash('sha256').update(value).digest('hex');
-const revision = z.string().regex(/^[a-f0-9]{64}$/);
-const path = z.string().min(1).max(160);
-const page = { offset: z.number().int().min(0).optional().default(0) };
-const maxSize = 512 * 1024;
-const editablePaths = new Set([
-  'index.html','studio.html','scripts/build.mjs',
-  'src/dialogue.js', 'src/app.js','src/browser-workspace.js','src/data-table.js','src/domain.js','src/models.js',
-  'src/packs.js','src/studio.js','src/style.css','src/views-objects.js',
-  'runtime/agent.js', 'runtime/access.js','runtime/cli.js','runtime/client.js','runtime/mcp.js','runtime/publication.js',
-  'runtime/server.js','runtime/store.js','runtime/workspace.js',
-  'tests/browser.test.mjs','tests/data-table.test.mjs','tests/git.test.mjs','tests/journey.mjs','tests/models.test.mjs','tests/workspace.test.mjs'
-]);
-const metadata = ['AGENTS.md', 'package.json'];
-// Required by npm test, never exposed through the source editor or copied to a release.
-const suiteFiles = ['development/development.mjs', 'development/development.test.mjs'];
-const prefix = 'concresco_dev_';
 const specs = {
   capabilities: ['Show development identity, editable files, source and release versions.', {}],
   search: ['Literal source search with line numbers. Pages of 50 matches.', {query:z.string().min(1).max(200), ...page}],
@@ -44,41 +32,6 @@ export const developmentTools = Object.entries(specs).map(([key,[description,sha
   annotations:{readOnlyHint:readOnly.has(key), destructiveHint:['write','deploy','rollback'].includes(key), openWorldHint:false}
 }));
 
-function check(ok, code) {
-  if (!ok) throw new Rejection(code);
-}
-class Rejection extends Error {}
-function readSource(root, name) {
-  const file = join(root, name);
-  check(realpathSync.native(file) === file && lstatSync(file).isFile(), 'unsafe_path');
-  const fd = openSync(file, 'r');
-  try {
-    const stat = fstatSync(fd);
-    check(stat.isFile() && stat.nlink === 1 && stat.size <= maxSize, 'unsafe_file');
-    const data = readFileSync(fd);
-    const text = data.toString('utf8');
-    check(Buffer.from(text).equals(data) && !text.includes('\0'), 'invalid_utf8');
-    return text;
-  } finally { closeSync(fd); }
-}
-
-function replace(file, content) {
-  const temporary = file + '.' + randomUUID() + '.tmp';
-  writeFileSync(temporary, content, {flag:'wx',mode:0o600});
-  try { renameSync(temporary, file); }
-  finally { if (existsSync(temporary)) unlinkSync(temporary); }
-}
-
-function chunk(text, offset) {
-  const end = offset + 16000;
-  return {text:text.slice(offset,end), next:end < text.length ? end : null};
-}
-
-function snapshot(root, names) {
-  const files = names.map(name => [name, readSource(root,name)]);
-  return {files, version:sha(JSON.stringify(files))};
-}
-
 function stage(folder, files) {
   mkdirSync(folder);
   for (const [name, text] of files) {
@@ -92,12 +45,15 @@ function runIsolated(config, operation, files) {
   const folder = join(config.state, 'scratch-' + randomUUID());
   const container = 'concresco-' + randomUUID();
   check(/^sha256:[a-f0-9]{64}$/.test(config.image), 'image_required');
+  const mountSrc = safeDockerMountSource(folder);
+  const mountModules = safeDockerMountSource(join(config.studio, 'node_modules'));
+  const env = cleanEnv();
   const args = ['run','--rm','--pull=never','--name',container,'--network=none',
     '--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
     '--pids-limit=128','--memory=768m','--cpus=2','--user=node','--workdir=/project',
     '--tmpfs=/tmp:rw,nosuid,nodev,size=192m,mode=1777',
-    '--mount','type=bind,source='+folder+',target=/project,readonly',
-    '--mount','type=bind,source='+join(config.studio,'node_modules')+',target=/project/node_modules,readonly',
+    '--mount','type=bind,source='+mountSrc+',target=/project,readonly',
+    '--mount','type=bind,source='+mountModules+',target=/project/node_modules,readonly',
     '--tmpfs=/project/dist:rw,nosuid,nodev,size=16m,mode=1777',
     '--env','HOME=/tmp',config.image,'npm','--ignore-scripts','--offline',
     ...(operation==='test'?['test']:['run','build'])];
@@ -105,26 +61,26 @@ function runIsolated(config, operation, files) {
     stage(folder, files);
     mkdirSync(join(folder,'node_modules'));
     mkdirSync(join(folder,'dist'));
-    const output = execFileSync(config.docker,args,{encoding:'utf8',windowsHide:true,
+    const output = execFileSync(config.docker,args,{env,encoding:'utf8',windowsHide:true,
       stdio:['ignore','pipe','pipe'],timeout:90000,maxBuffer:512*1024});
     return {passed:true, tests:Number(output.match(/(?:pass|passed) (\d+)/)?.[1]) || undefined};
   } catch (error) {
     if (error.signal || error.code) {
-      try { execFileSync(config.docker,['rm','-f',container],{windowsHide:true,stdio:'ignore',timeout:10000}); }
+      try { execFileSync(config.docker,['rm','-f',container],{env,windowsHide:true,stdio:'ignore',timeout:10000}); }
       catch { /* The container may already have exited. */ }
     }
     const output = String(error.stdout || '');
     return {passed:false, exitCode:error.status, failedTests:[...new Set(output.match(/tests\/[\w.-]+\.mjs:\d+/g) || [])].slice(0,12)};
-  } finally { rmSync(folder,{recursive:true,force:true}); }
+  } finally { rmSync(folder,{recursive:true,force:true,maxRetries:3}); }
 }
 
 export function createDevelopment(config, credential) {
   const root = realpathSync.native(config.root);
   const state = realpathSync.native(config.state);
-  const audit = (operation, result, info={}) => appendFileSync(join(state,'operations.jsonl'),
-    JSON.stringify({at:new Date().toISOString(),actor:config.actor,operation,result,...info})+'\n',{mode:0o600});
+  const gitEnv = cleanEnv();
+  const audit = (operation, result, info={}) => safeAudit(state, {actor:config.actor,operation,result,...info});
   const git = (...args) => execFileSync(config.git,['--no-optional-locks','-c','core.fsmonitor=false',
-    '-c','color.ui=false',...args],{cwd:root,encoding:'utf8',windowsHide:true,
+    '-c','core.hooksPath=disabled','-c','color.ui=false',...args],{cwd:root,env:gitEnv,encoding:'utf8',windowsHide:true,
     timeout:10000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
   const pointer = join(state,'active.json');
   const readActive = () => JSON.parse(readFileSync(pointer,'utf8'));
@@ -139,9 +95,13 @@ export function createDevelopment(config, credential) {
       unlinkSync(pending);
       return {...next,rollback};
     } catch {
-      replace(pointer,JSON.stringify(current));
-      config.restart(current.active);
-      unlinkSync(pending);
+      try {
+        replace(pointer,JSON.stringify(current));
+        config.restart(current.active);
+        unlinkSync(pending);
+      } catch {
+        throw new Rejection('recovery_required');
+      }
       throw new Rejection('activation_failed_restored');
     }
   }
@@ -155,21 +115,23 @@ export function createDevelopment(config, credential) {
     const active = readActive();
     if (op==='read') {
       const text = readSource(root,name);
-      return {sha256:sha(text),...chunk(text,args.offset)};
+      return {sha256:sha(text),...chunkUtf16(text,args.offset)};
     }
     if (op==='write') {
       check(editable.includes(name),'read_only');
       check(!args.content.includes('\0') && Buffer.byteLength(args.content)<=maxSize &&
         Buffer.from(args.content).toString()===args.content,'invalid_content');
+      const head = git('rev-parse','HEAD').trim();
       check(snapshot(root,names).version===args.version,'stale_source');
       const before = readSource(root,name);
       check(sha(before)===args.expectedSha256,'stale_file');
+      check(git('rev-parse','HEAD').trim()===head,'stale_source');
       replace(join(root,name),args.content);
       return {path:name,sha256:sha(args.content),version:snapshot(root,names).version};
     }
     if (op==='diff') {
       readSource(root,name);
-      return chunk(git('diff','--no-ext-diff','--no-textconv','--no-renames','HEAD','--',name),args.offset);
+      return chunkUtf16(git('diff','--no-ext-diff','--no-textconv','--no-renames','HEAD','--',name),args.offset);
     }
     if (op==='status') return {head:git('rev-parse','HEAD').trim(),
       changes:git('status','--porcelain=v1','--untracked-files=no','--',...names).trimEnd()};
@@ -187,19 +149,7 @@ export function createDevelopment(config, credential) {
     const saved = existsSync(receipt) ? JSON.parse(readFileSync(receipt,'utf8')) : {};
     const gates = saved.suite===suite.version ? saved : {};
     if (op==='capabilities') return {actor:config.actor,version,editable,readOnly:metadata,...active,gates};
-    if (op==='search') {
-      const matches=[];
-      let count=0;
-      for (const [file,text] of files) {
-        for(const [i,line] of text.split('\n').entries()) {
-          const column=line.indexOf(args.query);
-          if(column<0 || count++<args.offset) continue;
-          if(matches.length===50) return {matches,next:args.offset+50};
-          matches.push({path:file,line:i+1,text:line.slice(Math.max(0,column-60),column+180)});
-        }
-      }
-      return {matches,next:null};
-    }
+    if (op==='search') return searchSnapshots(files, args.query, args.offset);
     check(version===args.version,'stale_source');
     check(readSource(root,'package.json')===readSource(config.studio,'package.json'),'manifest_changed');
     if (op==='test' || op==='build') {
@@ -215,7 +165,7 @@ export function createDevelopment(config, credential) {
     check(active.active===args.expectedActive,'stale_release');
     if(active.active===version) return {...active,alreadyActive:true};
     const hostChanged=files.some(([file,text]) =>
-      (file.startsWith('runtime/') || ['src/domain.js','src/data-table.js','src/models.js'].includes(file)) &&
+      (file.startsWith('runtime/') || ['src/domain.js','src/data-table.js','src/models.js','scripts/build.mjs'].includes(file)) &&
       (!existsSync(join(config.studio,file)) || readSource(config.studio,file)!==text));
     if(hostChanged) check(existsSync(join(state,'approved-'+version)),'local_server_review_required');
     const destination = join(state,'releases',version);
@@ -232,14 +182,13 @@ export function createDevelopment(config, credential) {
     const lock = join(state,'operation.lock');
     let fd;
     try {
-      check(typeof credential==='string' && /^[A-Za-z0-9_-]{43}$/.test(credential) &&
-        readFileSync(join(state,'developer.sha256'),'utf8').trim()===sha(credential),'forbidden');
+      check(verifyCredentialFile(join(state,'developer.sha256'), credential),'forbidden');
       check(key,'unknown_tool');
       const parsed = z.strictObject(specs[key][1]).safeParse(input);
       check(parsed.success,'invalid_arguments');
       const {path,version,expectedSha256} = parsed.data;
       audit(key,'requested',{path:editablePaths.has(path)?path:undefined,version,expectedSha256});
-      try { fd=openSync(lock,'wx'); } catch { throw new Rejection('busy'); }
+      if (!readOnly.has(key)) fd = acquireLock(lock);
       const data=execute(key, parsed.data);
       audit(key,data.passed===false?'failed':'ok',{sha256:data.sha256,active:data.active});
       return {structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}],isError:data.passed===false};
@@ -248,7 +197,7 @@ export function createDevelopment(config, credential) {
       audit(key || 'unknown',code);
       return {isError:true,content:[{type:'text',text:code}]};
     } finally {
-      if(fd!==undefined) {closeSync(fd);unlinkSync(lock);}
+      releaseLock(fd, lock);
     }
   };
 }

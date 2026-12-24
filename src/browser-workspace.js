@@ -1,6 +1,7 @@
 (function () {
   'use strict';
   let token = '';
+  let authSeq = 0;
   try {
     token = sessionStorage.getItem('concresco.runtime.credential') || '';
   } catch {}
@@ -12,7 +13,7 @@
   };
   async function refreshLocalSession() {
     try {
-      await fetch('/', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+      await fetch('/', { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) });
     } catch {}
   }
   async function request(path, data, retried = false) {
@@ -22,17 +23,28 @@
       credentials: 'same-origin',
       body: data === undefined ? undefined : JSON.stringify(data),
       cache: 'no-store',
-      redirect: 'error'
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000)
     });
     if (response.status === 401 && !token && !retried) {
       await refreshLocalSession();
       return request(path, data, true);
     }
-    const result = await response.json();
-    if (!response.ok) throw Object.assign(Error(result.message || '工作区请求失败。'), { status: response.status });
+    const text = await response.text();
+    let result = null;
+    if (text) {
+      try { result = JSON.parse(text); } catch { result = null; }
+    }
+    if (!response.ok) {
+      throw Object.assign(Error(result?.message || `工作区请求失败（HTTP ${response.status}）。`), { status: response.status });
+    }
+    if (result === null) {
+      throw Object.assign(Error('工作区返回了无效 JSON。'), { status: response.status });
+    }
     return result;
   }
   app.read = async credential => {
+    const mySeq = ++authSeq;
     const previous = token;
     if (credential !== undefined) token = credential;
     try {
@@ -41,10 +53,11 @@
       app.dirty = false;
       try {
         if (token) sessionStorage.setItem('concresco.runtime.credential', token);
+        else sessionStorage.removeItem('concresco.runtime.credential');
       } catch {}
       return result.state;
     } catch (error) {
-      token = previous;
+      if (mySeq === authSeq) token = previous;
       throw error;
     }
   };

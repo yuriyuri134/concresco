@@ -77,7 +77,7 @@ function journeys(state){
   return rows.reverse();
 }
 
-function validateBundleProposal(p, x, it, ver, si) {
+function validateBundleProposal(p, x, it, ver, si, relMap) {
   const strings=(...args)=>args.every(v=>typeof v==='string');
   if(!strings(p.id,p.author,p.at,p.reason,p.title)||!p.title.trim()||!si.has(p.spaceId)||!Object.hasOwn(stateLabels,p.status))throw Error('复合贡献记录无效。');
   if(p.status!=='open'&&(!strings(p.decidedAt,p.decidedBy)))throw Error('复合贡献决定信息无效。');
@@ -120,7 +120,7 @@ function validateBundleProposal(p, x, it, ver, si) {
   for(const upd of relationUpdates){
     if(!upd||typeof upd!=='object'||!strings(upd.relationId)||seenRelationUpdates.has(upd.relationId))throw Error('复合贡献的关系更新目标无效或重复。');
     seenRelationUpdates.add(upd.relationId);
-    const target=x.relations.find(r=>r.id===upd.relationId);
+    const target=relMap?relMap.get(upd.relationId):x.relations.find(r=>r.id===upd.relationId);
     if(!target)throw Error('复合贡献的关系更新目标不存在。');
     for(const patch of [upd.base,upd.set]){
       if(patch===undefined)continue;
@@ -155,7 +155,7 @@ function validateBundleProposal(p, x, it, ver, si) {
     if(p.status!=='adopted'||!p.adopted||typeof p.adopted!=='object')throw Error('复合贡献的 adopted 摘要仅允许出现在已采用提案中。');
     for(const rec of p.adopted.records||[])if(!ver(rec.itemId,rec.versionId))throw Error('复合贡献 adopted.records 引用无效。');
     for(const upd of p.adopted.updates||[])if(!ver(upd.itemId,upd.base)||!ver(upd.itemId,upd.next))throw Error('复合贡献 adopted.updates 引用无效。');
-    for(const upd of p.adopted.relationUpdates||[])if(!x.relations.some(r=>r.id===upd.relationId))throw Error('复合贡献 adopted.relationUpdates 引用无效。');
+    for(const upd of p.adopted.relationUpdates||[])if(!(relMap?relMap.has(upd.relationId):x.relations.some(r=>r.id===upd.relationId)))throw Error('复合贡献 adopted.relationUpdates 引用无效。');
   }
 }
 
@@ -163,8 +163,11 @@ function validate(x){
  if(!x||!['concresco-local-v1','concresco-local-v2','concresco-local-v3'].includes(x.format)||!Array.isArray(x.items)||!Array.isArray(x.spaces)||!Array.isArray(x.proposals)||!Array.isArray(x.relations)||!Array.isArray(x.events))throw Error('不是受支持的 Concresco v0.1–v0.3 数据文件。');
  if(x.items.length>2000||x.spaces.length>500||x.events.length>30000||x.proposals.length>5000||x.relations.length>10000)throw Error('文件超出原型的数据规模限制。');
  const strings=(...args)=>args.every(v=>typeof v==='string');
- const ids=new Set();for(const item of x.items){if(!strings(item.id,item.kind)||!Object.hasOwn(kinds,item.kind)||ids.has(item.id)||!Array.isArray(item.versions)||!item.versions.length||item.versions.length>500)throw Error('记录结构不完整。');ids.add(item.id);const vi=new Set();for(const v of item.versions){if(!strings(v.id,v.title,v.body,v.author,v.at)||vi.has(v.id)||(v.parent!==null&&!vi.has(v.parent)))throw Error('版本结构不完整。');if(v.payload!==undefined)validatePayload(v.payload);if(v.epistemic!==undefined)validateEpistemic(v.epistemic);if(item.kind==='dataset'&&v.payload?.type!=='table')throw Error('数据表缺少原生表示。');vi.add(v.id)}}
- const it=id=>x.items.find(i=>i.id===id);const ver=(id,v)=>it(id)?.versions.some(a=>a.id===v);for(const i of x.items)for(const v of i.versions){const pl=v.payload;const run=pl?.type==='table'?pl.run:undefined;if(run&&!ver(run.input.itemId,run.input.versionId))throw Error('计算结果引用不存在的输入版本。');if(run&&it(run.input.itemId).versions.find(z=>z.id===run.input.versionId).payload?.type!=='table')throw Error('计算输入不是数据表。');if(pl?.type==='run'){if(!ver(pl.modelRef.itemId,pl.modelRef.versionId))throw Error('运行快照引用不存在的模型版本。');for(const ir of pl.inputRefs||[])if(!ver(ir.itemId,ir.versionId))throw Error('运行快照引用不存在的输入版本。');}if(pl?.type==='mapping'){if(pl.modelRef&&!ver(pl.modelRef.itemId,pl.modelRef.versionId))throw Error('跨世界映射引用不存在的模型版本。');if(pl.targetRef&&!ver(pl.targetRef.itemId,pl.targetRef.versionId))throw Error('跨世界映射引用不存在的目标版本。');}}const si=new Set();for(const s of x.spaces){if(!strings(s.id,s.name,s.description,s.createdAt)||si.has(s.id)||!Array.isArray(s.refs)||!['cards','list','network','simulation'].includes(s.view))throw Error('空间结构不完整。');si.add(s.id);const used=new Set();for(const r of s.refs){if(!ver(r.itemId,r.versionId)||used.has(r.itemId))throw Error('空间引用无效。');used.add(r.itemId)}}
+ const ids=new Set();const itemMap=new Map();const verMap=new Map();
+ for(const item of x.items){if(!strings(item.id,item.kind)||!Object.hasOwn(kinds,item.kind)||ids.has(item.id)||!Array.isArray(item.versions)||!item.versions.length||item.versions.length>500)throw Error('记录结构不完整。');ids.add(item.id);itemMap.set(item.id,item);const vi=new Map();for(const v of item.versions){if(!strings(v.id,v.title,v.body,v.author,v.at)||vi.has(v.id)||(v.parent!==null&&!vi.has(v.parent)))throw Error('版本结构不完整。');if(v.payload!==undefined)validatePayload(v.payload);if(v.epistemic!==undefined)validateEpistemic(v.epistemic);if(item.kind==='dataset'&&v.payload?.type!=='table')throw Error('数据表缺少原生表示。');vi.set(v.id,v)}verMap.set(item.id,vi)}
+ const it=id=>itemMap.get(id);const ver=(id,v)=>Boolean(verMap.get(id)?.has(v));const getVer=(id,v)=>verMap.get(id)?.get(v);
+ const relMap=new Map();for(const r of x.relations)if(r&&typeof r.id==='string')relMap.set(r.id,r);
+ for(const i of x.items)for(const v of i.versions){const pl=v.payload;const run=pl?.type==='table'?pl.run:undefined;if(run&&!ver(run.input.itemId,run.input.versionId))throw Error('计算结果引用不存在的输入版本。');if(run&&getVer(run.input.itemId,run.input.versionId)?.payload?.type!=='table')throw Error('计算输入不是数据表。');if(pl?.type==='run'){if(!ver(pl.modelRef.itemId,pl.modelRef.versionId))throw Error('运行快照引用不存在的模型版本。');for(const ir of pl.inputRefs||[])if(!ver(ir.itemId,ir.versionId))throw Error('运行快照引用不存在的输入版本。');}if(pl?.type==='mapping'){if(pl.modelRef&&!ver(pl.modelRef.itemId,pl.modelRef.versionId))throw Error('跨世界映射引用不存在的模型版本。');if(pl.targetRef&&!ver(pl.targetRef.itemId,pl.targetRef.versionId))throw Error('跨世界映射引用不存在的目标版本。');}}const si=new Set();for(const s of x.spaces){if(!strings(s.id,s.name,s.description,s.createdAt)||si.has(s.id)||!Array.isArray(s.refs)||!['cards','list','network','simulation'].includes(s.view))throw Error('空间结构不完整。');si.add(s.id);const used=new Set();for(const r of s.refs){if(!ver(r.itemId,r.versionId)||used.has(r.itemId))throw Error('空间引用无效。');used.add(r.itemId)}}
 
  // A response is an independent record. Its original citation never follows an adoption pointer.
  for(const i of x.items) for(const v of i.versions) {
@@ -194,7 +197,7 @@ function validate(x){
    }
  }
  for(const r of x.relations){validateContext(r);if(!strings(r.id,r.type)||!it(r.from)||!it(r.to))throw Error('关系引用无效。');if(r.from===r.to&&!hasSelfLoopContext(r))throw Error('自环关系需提供非空的 conditions 或 basis 说明内部循环机制。')}
- for(const p of x.proposals){if(p.kind==='bundle'){validateBundleProposal(p,x,it,ver,si);continue;}if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||it(p.itemId).versions.find(v=>v.id===p.next).parent!==p.base)throw Error('贡献记录无效。')}
+ for(const p of x.proposals){if(p.kind==='bundle'){validateBundleProposal(p,x,it,ver,si,relMap);continue;}if(!strings(p.id,p.author,p.at,p.reason)||!si.has(p.spaceId)||!ver(p.itemId,p.base)||!ver(p.itemId,p.next)||!Object.hasOwn(stateLabels,p.status)||getVer(p.itemId,p.next)?.parent!==p.base)throw Error('贡献记录无效。')}
  for(const p of x.proposals){
    if(p.kind==='bundle'||p.citations===undefined)continue;
    if(!Array.isArray(p.citations)||p.citations.length>12)throw Error('提议最多引用 12 处。');
@@ -278,10 +281,11 @@ function readingContext(state,space,focus,partId){
   const here=adopted.get(id);
   if(!here)return null;
   const paths=sections.filter(p=>p.members.includes(id));
+  const sectionMembers=new Set(sections.flatMap(p=>p.members));
   const joins=state.relations.flatMap(r=>{
     if(r.from!==id && r.to!==id)return [];
     const other=r.from===id?r.to:r.from;
-    return sections.some(p=>p.members.includes(other))?[{other,out:r.from===id,label:r.type}]:[];
+    return sectionMembers.has(other)?[{other,out:r.from===id,label:r.type}]:[];
   });
   const responses=state.items.filter(i=>{
     const a=i.versions[0].replyTo;
@@ -349,8 +353,6 @@ function reviewIndex(state,space){
   return {adopted,affected,claims,downstream};
 }
 
-globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus});
-})();
 function hasSelfLoopContext(r){
  return Boolean((typeof r?.conditions==='string'&&r.conditions.trim())||(typeof r?.basis==='string'&&r.basis.trim()));
 }
@@ -377,3 +379,6 @@ function validateEpistemic(e){
  if(e.adoption!==undefined&&!EPISTEMIC_ADOPTIONS.includes(e.adoption))throw Error('Invalid epistemic adoption');
  if(e.condition!==undefined&&(typeof e.condition!=='string'||!e.condition.trim()||e.condition.length>1000))throw Error('Invalid epistemic condition');
 }
+
+globalThis.ConcrescoDomain=Object.freeze({readingContext,reviewIndex,kinds,stateLabels,seed,journeys,validate,initialStructure,checkParts,structStatus,hasSelfLoopContext});
+})();

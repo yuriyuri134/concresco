@@ -169,7 +169,10 @@ function handoffText(s,q,pins){
   else parts.push('请返回可保存为 Markdown 的回答。');
   for(const pin of pins){
     const source=version(pin.itemId,pin.versionId);
-    const excerpt=source.body+(source.payload?'\n'+JSON.stringify(source.payload):'');
+    const bodyText=source.body||'';
+    const remaining=Math.max(0,14000-bodyText.length);
+    const payloadStr=source.payload&&remaining>0?'\n'+JSON.stringify(source.payload).slice(0,remaining+1):'';
+    const excerpt=bodyText+payloadStr;
     parts.push(source.title+' · '+pin.versionId+'\n'+excerpt.slice(0,14000)+(excerpt.length>14000?'\n[仅摘录，须读取原件再下结论]':''));
   }
   return parts.join('\n\n');
@@ -250,10 +253,14 @@ function showQuestion(sid,key){
       box.value=text;
     }catch(err){$('modalError').textContent=err.message}
   };
+  const safeHttpUrl=raw=>{try{const u=new URL(String(raw));return u.protocol==='https:'||u.protocol==='http:'?u.href:''}catch{return ''}};
+  let pollTimer=null;
+  const schedulePoll=()=>{clearTimeout(pollTimer);pollTimer=setTimeout(poll,7000)};
   const visible=()=>status.isConnected&&$('dialog').open;
   async function poll(){
+    clearTimeout(pollTimer);pollTimer=null;
     if(!visible())return;
-    if(document.hidden||workspace.busy||workspace.dirty){setTimeout(poll,7000);return}
+    if(document.hidden||workspace.busy||workspace.dirty){schedulePoll();return}
     try{
       if((await workspace.head()).revision!==workspace.revision){
         if(visible())status.textContent='工作区有更新。点「检查回答」查看提案。';
@@ -266,8 +273,9 @@ function showQuestion(sid,key){
     if(!status.isConnected)return;
     status.textContent=({unsent:'可以发送这个问题。',queued:'已排队',in_progress:'正在研究',suspended:'等待外部操作或授权',
       accepted:'已受理，请在聊天端查看进展。',completed:'运行已结束',failed:'运行失败，请查看对应会话。'})[r.status]||'状态未知';
-    if(!answers.length&&['queued','in_progress'].includes(r.status))setTimeout(poll,7000);
-    if(r.url){url.href=r.url;url.hidden=false}
+    if(!answers.length&&['queued','in_progress'].includes(r.status))schedulePoll();
+    const validUrl=r.url?safeHttpUrl(r.url):'';
+    if(validUrl){url.href=validUrl;url.hidden=false}
     send.hidden=cost.hidden=r.status!=='unsent'||!ready||changed||answers.length>0;
     if(r.status==='unsent'&&send.hidden)status.textContent='已保留原问题和依据。';
   };

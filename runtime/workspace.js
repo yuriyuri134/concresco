@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import * as z from 'zod/v4';
@@ -9,11 +9,48 @@ import '../src/domain.js';
 import { groups, initialRevision, WorkspaceError } from './store.js';
 import { approvedPublication, encodePublication, publicationHash, validatePublication } from './publication.js';
 
-const { validate, kinds, initialStructure, checkParts, journeys } = globalThis.ConcrescoDomain;
+const { validate, kinds, initialStructure, checkParts, journeys, hasSelfLoopContext } = globalThis.ConcrescoDomain;
 const { computeTable } = globalThis.ConcrescoTables;
 const { evaluateModelPayload, impactAnalysis, collectBridges } = globalThis.ConcrescoModels;
 const isoNow = () => new Date().toISOString();
 const workspaceIndexCache = new WeakMap();
+const MAX_IMPACT_CACHE = 128;
+const MAX_PRE_IMPORT_BACKUPS = 20;
+const compareCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function journeySearchText(journey) {
+  if (!journey || typeof journey !== 'object') return '';
+  const parts = [journey.now, journey.open, journey.note];
+  if (Array.isArray(journey.steps)) {
+    for (const s of journey.steps) {
+      parts.push(s.when, s.title, s.before, s.insight, s.after);
+      if (Array.isArray(s.people)) for (const p of s.people) parts.push(p.name, p.action);
+      if (Array.isArray(s.sources)) for (const src of s.sources) parts.push(src.label, src.locator, src.text);
+    }
+  }
+  return parts.filter(Boolean).join('\n');
+}
+
+function isBoundedParams(params) {
+  if (params === undefined) return true;
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  const checkDepth = (val, depth) => {
+    if (depth > 6) return false;
+    if (!val || typeof val !== 'object') return true;
+    const keys = Object.keys(val);
+    if (depth === 0 && keys.length > 64) return false;
+    for (let i = 0; i < keys.length; i++) {
+      if (!checkDepth(val[keys[i]], depth + 1)) return false;
+    }
+    return true;
+  };
+  if (!checkDepth(params, 0)) return false;
+  try {
+    return JSON.stringify(params).length <= 32_768;
+  } catch {
+    return false;
+  }
+}
 
 export function getWorkspaceIndex(state) {
   const cacheable = Object.isFrozen(state);
@@ -38,7 +75,7 @@ export function getWorkspaceIndex(state) {
       versionsSearch[i] = {
         id: v.id,
         title: v.title,
-        text: [item.id, item.kind, v.title, v.body, v.journey && JSON.stringify(v.journey)].join('\n').toLocaleLowerCase()
+        text: [item.id, item.kind, v.title, v.body, v.journey && journeySearchText(v.journey)].join('\n').toLocaleLowerCase()
       };
     }
     searchDocs.push({ id: item.id, kind: item.kind, versions: versionsSearch });
@@ -95,7 +132,7 @@ export function getWorkspaceIndex(state) {
       });
     }
   }
-  const sortedRelations = [...state.relations].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+  const sortedRelations = [...state.relations].sort((a, b) => compareCodeUnit(String(a.id || ''), String(b.id || '')));
   const relationsById = new Map();
   const relationsByEndpoint = new Map();
   const relationsByFramework = new Map();
@@ -133,8 +170,18 @@ export function getWorkspaceIndex(state) {
       return this.bridgesResult;
     },
     getImpact(itemId) {
-      if (!this.impactCache.has(itemId)) this.impactCache.set(itemId, impactAnalysis(state, itemId));
-      return this.impactCache.get(itemId);
+      if (this.impactCache.has(itemId)) {
+        const hit = this.impactCache.get(itemId);
+        this.impactCache.delete(itemId);
+        this.impactCache.set(itemId, hit);
+        return hit;
+      }
+      const computed = impactAnalysis(state, itemId);
+      this.impactCache.set(itemId, computed);
+      while (this.impactCache.size > MAX_IMPACT_CACHE) {
+        this.impactCache.delete(this.impactCache.keys().next().value);
+      }
+      return computed;
     }
   };
   if (cacheable) workspaceIndexCache.set(state, index);
@@ -271,7 +318,6 @@ const bundleRelationUpdateInput = z.object({
   set: relationContextPatch.refine(patch => Object.keys(patch).length > 0,
     { message: 'relation update set must change at least one context field' })
 }).strict();
-const hasSelfLoopContext = r => Boolean((typeof r?.conditions === 'string' && r.conditions.trim()) || (typeof r?.basis === 'string' && r.basis.trim()));
 const bundleInput = z.object({
   records: z.array(bundleRecordInput).max(30).optional(),
   updates: z.array(bundleUpdateInput).max(10).optional(),
@@ -306,17 +352,20 @@ export const calculationInput = z.object({
   columns: z.array(z.number().int().min(0)).min(1).max(2), spaceId: id.optional()
 }).strict();
 export const decisionInput = z.object({ proposalId: id, status: z.enum(['adopted', 'kept']) }).strict();
+const boundedParams = z.record(z.string(), z.unknown())
+  .refine(isBoundedParams, { message: 'params must have <= 64 top-level keys, depth <= 6, and serialized size <= 32 KiB.' })
+  .optional();
 export const evaluateModelInput = z.object({
   itemId: id,
   versionId: id,
-  params: z.record(z.string(), z.unknown()).optional(),
+  params: boundedParams,
   startItemId: id.optional()
 }).strict();
 export const saveRunInput = z.object({
   modelItemId: id,
   modelVersionId: id,
   inputRefs: z.array(z.object({ itemId: id, versionId: id }).strict()).max(12).optional(),
-  params: z.record(z.string(), z.unknown()).optional(),
+  params: boundedParams,
   startItemId: id.optional(),
   title: title.optional(),
   note: reason.optional(),
@@ -553,8 +602,8 @@ function preserveLineage(current, next, actor) {
   }
 }
 
-function migrationPlan(state, value) {
-  const source = normalized(value);
+function migrationPlan(state, value, alreadyNormalized = false) {
+  const source = alreadyNormalized ? value : normalized(value);
   const empty = groups.every(key => !state[key].length);
   const next = empty ? { ...source } : { ...state };
   const additions = {};
@@ -571,8 +620,8 @@ function migrationPlan(state, value) {
     next[key] = [...state[key], ...added];
   }
   // Validate the merged graph, not just both inputs.
-  if (!conflicts.length) normalized(next);
-  return { next, additions, conflicts, changed: empty && !same(state, next) || Object.values(additions).some(Boolean) };
+  const validated = !conflicts.length ? normalized(next) : next;
+  return { next: validated, additions, conflicts, changed: empty && !same(state, validated) || Object.values(additions).some(Boolean) };
 }
 
 function materializeBundle(state, space, proposal, actor) {
@@ -583,6 +632,7 @@ function materializeBundle(state, space, proposal, actor) {
   const relationUpdates = b.relationUpdates ?? [];
   const placements = b.placements ?? [];
   const partLinks = b.partLinks ?? [];
+  const itemsById = new Map(state.items.map(i => [i.id, i]));
   const aliasMap = new Map();
   const usedAliases = new Set();
   for (const rec of records) {
@@ -590,7 +640,7 @@ function materializeBundle(state, space, proposal, actor) {
       if (usedAliases.has(rec.ref)) {
         throw new WorkspaceError(422, 'invalid_bundle', 'Duplicate temporary ref in bundle: ' + rec.ref);
       }
-      if (state.items.some(i => i.id === rec.ref)) {
+      if (itemsById.has(rec.ref)) {
         throw new WorkspaceError(422, 'invalid_bundle', 'Temporary ref collides with existing record ID: ' + rec.ref);
       }
       usedAliases.add(rec.ref);
@@ -881,8 +931,11 @@ function addProposal(state, actor, input, source) {
   const at = isoNow();
   const epistemic = input.epistemic ? { ...input.epistemic, adoption: input.epistemic.adoption ?? 'candidate' } : undefined;
   item.versions.push({
-    id: versionId, parent: input.base, title: input.title, body: input.body, payload: input.payload,
-    composition:input.composition??item.versions.find(v=>v.id===input.base)?.composition,
+    id: versionId, parent: input.base, title: input.title, body: input.body,
+    ...(input.payload !== undefined ? { payload: input.payload } : {}),
+    ...((input.composition ?? item.versions.find(v => v.id === input.base)?.composition) !== undefined
+      ? { composition: input.composition ?? item.versions.find(v => v.id === input.base)?.composition }
+      : {}),
     ...(epistemic && { epistemic }),
     ...(input.journey && { journey: input.journey }), note: input.reason, author: actor.id, at
   });
@@ -900,9 +953,10 @@ export function createWorkspace(store, { publications } = {}) {
     parse(revision, base);
     const current = await store.read();
     if (current.revision !== base) throw await store.conflict();
-    const { state, result, skip } = await change(current.state);
+    const { state, result, skip, alreadyNormalized } = await change(current.state);
     if (skip) return { revision: base, ...result };
-    const committed = await store.commit(base, normalized(state), { name, actor: actor.id, at: isoNow() });
+    const validated = alreadyNormalized ? state : normalized(state);
+    const committed = await store.commit(base, validated, { name, actor: actor.id, at: isoNow() });
     return { ...committed, ...result };
   }
 
@@ -1040,7 +1094,7 @@ export function createWorkspace(store, { publications } = {}) {
         const next = normalized(nextState);
         preserveLineage(current, next, actor);
         synchronizeEvents(current, next, actor);
-        return { state: next, skip: same(current, next), result: { state: next } };
+        return { state: next, skip: same(current, next), alreadyNormalized: true, result: { state: next } };
       });
     },
     async createRecord(actor, base, data) {
@@ -1050,7 +1104,14 @@ export function createWorkspace(store, { publications } = {}) {
         const recordId = randomUUID();
         const versionId = randomUUID();
         state.items.push({
-          id: recordId, kind, versions: [{ id: versionId, parent: null, title, body, payload, composition, ...(epistemic && { epistemic }), ...(replyTo && { replyTo }), author: actor.id, at: isoNow() }]
+          id: recordId, kind, versions: [{
+            id: versionId, parent: null, title, body,
+            ...(payload !== undefined ? { payload } : {}),
+            ...(composition !== undefined ? { composition } : {}),
+            ...(epistemic && { epistemic }),
+            ...(replyTo && { replyTo }),
+            author: actor.id, at: isoNow()
+          }]
         });
         if (space) space.refs.push({ itemId: recordId, versionId });
         appendEvent(state, actor, '创建记录「' + title + '」', spaceId ?? null);
@@ -1064,8 +1125,12 @@ export function createWorkspace(store, { publications } = {}) {
         const parentVer = find(item.versions, parent);
         const versionId = randomUUID();
         const nextEpistemic = epistemic ?? parentVer.epistemic;
+        const nextComposition = composition ?? parentVer.composition;
         item.versions.push({
-          id: versionId, parent, title, body, composition:composition??parentVer.composition, ...(nextEpistemic && { epistemic: nextEpistemic }), ...(payload !== undefined ? { payload } : {}),
+          id: versionId, parent, title, body,
+          ...(nextComposition !== undefined ? { composition: nextComposition } : {}),
+          ...(nextEpistemic && { epistemic: nextEpistemic }),
+          ...(payload !== undefined ? { payload } : {}),
           note: note ?? '', author: actor.id, at: isoNow()
         });
         appendEvent(state, actor, '创建分支版本「' + title + '」', null);
@@ -1173,10 +1238,14 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async publicArtifact(actor, proposalId) {
       requireScope(actor, 'publish');
-      const { state } = await store.read();
-      const proposal = find(state.proposals, parse(id, proposalId));
+      const { state } = await readStoreFrozen();
+      const idx = getWorkspaceIndex(state);
+      const proposal = idx.proposalsById.get(parse(id, proposalId));
+      if (!proposal) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
       if (proposal.kind === 'bundle') throw new WorkspaceError(422, 'unsupported_publication', 'The publication bridge currently accepts text proposals.');
-      const candidate = find(find(state.items, proposal.itemId).versions, proposal.next);
+      const item = idx.itemsById.get(proposal.itemId);
+      if (!item) throw new WorkspaceError(404, 'not_found', 'No artifact with that ID.');
+      const candidate = find(item.versions, proposal.next);
       if (candidate.payload || candidate.journey) throw new WorkspaceError(422, 'unsupported_publication', 'The publication bridge currently accepts text proposals.');
       try {
         return validatePublication({
@@ -1213,12 +1282,13 @@ export function createWorkspace(store, { publications } = {}) {
       } catch (error) {
         throw new WorkspaceError(422, 'invalid_publication', error.message);
       }
-      const { state } = await store.read();
+      const { state } = await readStoreFrozen();
+      const idx = getWorkspaceIndex(state);
       const matchesWorkspace = state.proposals.some(proposal => {
         if (proposal.kind === 'bundle') return false;
         if (proposal.itemId !== artifact.itemId || proposal.spaceId !== artifact.spaceId ||
             proposal.base !== artifact.base || proposal.reason !== artifact.reason) return false;
-        const item = state.items.find(entry => entry.id === proposal.itemId);
+        const item = idx.itemsById.get(proposal.itemId);
         const candidate = item?.versions.find(version => version.id === proposal.next);
         if (!candidate || candidate.payload || candidate.journey) return false;
         return candidate.title === artifact.title && candidate.body === artifact.body;
@@ -1320,9 +1390,9 @@ export function createWorkspace(store, { publications } = {}) {
     },
     async migration(actor, data) {
       requireScope(actor, 'backup');
-      const { revision, state } = await store.read();
+      const { revision, state } = await readStoreFrozen();
       const incoming = normalized(data);
-      const { additions, conflicts } = migrationPlan(state, data);
+      const { additions, conflicts } = migrationPlan(state, incoming, true);
       return { revision, additions, conflicts, integritySummary: integritySummary(state), incomingSummary: integritySummary(incoming) };
     },
     async import(actor, base, data) {
@@ -1334,10 +1404,16 @@ export function createWorkspace(store, { publications } = {}) {
           const backupDir = join(store.directory, 'pre-import-backups');
           await mkdir(backupDir, { recursive: true, mode: 0o700 });
           const stamp = isoNow().replace(/[:.]/g, '-');
-          preImportBackup = join(backupDir, `pre-import-${stamp}-${base.slice(0, 8)}.json`);
-          await writeFile(preImportBackup, JSON.stringify({ revision: base, backedUpAt: isoNow(), integritySummary: integritySummary(state), state }, null, 2) + '\n', { mode: 0o600 });
+          preImportBackup = join(backupDir, `pre-import-${stamp}-${base.slice(0, 8)}-${randomUUID().slice(0, 6)}.json`);
+          await writeFile(preImportBackup, JSON.stringify({ revision: base, backedUpAt: isoNow(), integritySummary: integritySummary(state), state }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+          try {
+            const files = (await readdir(backupDir)).filter(f => f.startsWith('pre-import-') && f.endsWith('.json')).sort();
+            while (files.length > MAX_PRE_IMPORT_BACKUPS) {
+              await unlink(join(backupDir, files.shift())).catch(() => {});
+            }
+          } catch {}
         }
-        return { state: next, skip: !changed, result: { additions, integritySummary: integritySummary(next), ...(preImportBackup ? { preImportBackup } : {}) } };
+        return { state: next, skip: !changed, alreadyNormalized: true, result: { additions, integritySummary: integritySummary(next), ...(preImportBackup ? { preImportBackup } : {}) } };
       });
     },
     async evaluateModel(actor, data) {

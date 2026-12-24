@@ -1,5 +1,6 @@
 // Pass a private MCP client's callTool function as call. Checkpoints contain source, keep them local.
 import {createHash} from 'node:crypto'
+import {setTimeout as delay} from 'node:timers/promises'
 const sha=s=>createHash('sha256').update(s).digest('hex')
 export async function readDevelopmentSource(call,path,{checkpoint,save=()=>{},signal,retries=3}={}){
   let text=checkpoint?.text??'',digest=checkpoint?.sha256
@@ -16,12 +17,12 @@ export async function readDevelopmentSource(call,path,{checkpoint,save=()=>{},si
         break
       }catch(error){
         if(attempt>=retries||!/busy|timed? ?out|timeout|disconnect|ECONNRESET|temporar|502|503|504/i.test(error.message))throw error
-        await new Promise(resolve=>setTimeout(resolve,300*2**attempt))
+        await delay(300*2**attempt,undefined,{signal})
       }
     }
     if(digest&&digest!==page.sha256)throw Error('source_changed')
     digest=page.sha256
-    if(page.offset!==offset||sha(page.text)!==page.pageSha256||page.total>524288)throw Error('invalid_page')
+    if(typeof page.text!=='string'||!Number.isInteger(page.total)||page.offset!==offset||sha(page.text)!==page.pageSha256||page.total>524288)throw Error('invalid_page')
     text+=page.text
     if(page.next===null){
       if(text.length!==page.total||sha(text)!==digest)throw Error('invalid_file')

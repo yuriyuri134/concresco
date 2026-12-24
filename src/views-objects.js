@@ -37,6 +37,7 @@
     modelFilter: 'all',      // 'all' | 'boundary-model' | 'constraint-flow' | 'state-model' | 'formula-model' | 'query-tool' | 'table' | 'runs'
     modelOverride: {},       // { [itemId+':'+versionId]: params }
     tableChartCol: {},       // { [itemId+':'+versionId]: colIdx }
+    inspectRecord: false,
     queryStartId: '',
     querySteps: ['反依赖'],
     bridgeId: ''
@@ -212,7 +213,7 @@
       return `<tr class="${e.id === selectedEntityId ? 'selected' : ''}">
         <th><button type="button" class="flat small" data-act="${actPrefix}-entity" data-id="${h(e.id)}">${h(e.name)}</button></th>
         ${vals.map(v => `<td class="${disagree ? 'disagree' : ''}">${fmtNum(v, 1)}</td>`).join('')}
-        ${cmp.length >= 2 ? `<td>${diff == null ? '—' : fmtNum(vals[0] - vals[1], 1)}</td>` : ''}
+        ${cmp.length >= 2 ? `<td>${diff == null ? '—' : fmtNum(diff, 1)}</td>` : ''}
       </tr>`;
     }).join('');
 
@@ -312,7 +313,7 @@
     </div>`;
   }
 
-  function renderConstraintFlowSvg(payload, evalRes) {
+  function renderConstraintFlowSvg(payload, evalRes, itemId = '', versionId = '') {
     const lastIdx = payload.periods.length - 1;
     const lb = evalRes.bounds[lastIdx];
     const q = evalRes.amounts;
@@ -327,7 +328,7 @@
     const band = i => {
       const u = left[i], w = right[i], size = Math.max(0.5, q[i] * k);
       const path = `M152 ${u} C340 ${u} 460 ${w} 648 ${w} v${size} C460 ${w + size} 340 ${u + size} 152 ${u + size}Z`;
-      return `<g role="button" tabindex="0" data-act="vx-f-edge" data-id="${i}" style="cursor:pointer">
+      return `<g role="button" tabindex="0" data-act="vx-f-edge" data-id="${i}" data-item="${h(itemId)}" data-ver="${h(versionId)}" style="cursor:pointer">
         <title>${h(payload.edgeLabels[i])} · ${fmtScaled(q[i], scale)} ${h(dUnit)}</title>
         <path d="${path}" fill="${colors[i]}" opacity="${i === evalRes.selectedEdge ? 1 : 0.78}" stroke="${i === evalRes.selectedEdge ? '#123f35' : '#fafaf5'}" stroke-width="1.8"/>
       </g>`;
@@ -358,7 +359,7 @@
       </g>
     </svg>
     <div class="ax-edges">
-      ${q.map((v, i) => `<button type="button" class="ax-edge-btn ${evalRes.selectedEdge === i ? 'selected' : ''}" data-act="vx-f-edge" data-id="${i}">
+      ${q.map((v, i) => `<button type="button" class="ax-edge-btn ${evalRes.selectedEdge === i ? 'selected' : ''}" data-act="vx-f-edge" data-id="${i}" data-item="${h(itemId)}" data-ver="${h(versionId)}">
         <i style="background:${colors[i]}"></i><span>${h(payload.edgeLabels[i])}</span><strong>${fmtScaled(v, scale)}</strong>
       </button>`).join('')}
     </div>`;
@@ -370,8 +371,6 @@
     const evalRes = M().evaluateConstraintFlow(payload, ov);
     const scale = payload.displayScale || 1;
     const dUnit = payload.displayUnit || payload.unit;
-    const lastIdx = payload.periods.length - 1;
-    const srcUrl = safeUrl(payload.source);
 
     return `<div class="atlas-card">
       <div class="ax-columns">
@@ -381,9 +380,9 @@
             <button type="button" class="ax-chip" data-act="vx-f-edit" data-id="${h(itemId)}" data-ver="${h(versionId)}">编辑约束数据</button>
           </div>
           ${evalRes.presets.length ? `<div class="ax-tabs">
-            ${evalRes.presets.map((pr, idx) => `<button type="button" class="ax-chip ${Math.abs((evalRes.delta ?? 0) - pr.delta) < 1e-4 ? 'on' : ''}" data-act="vx-f-preset" data-id="${idx}">${h(pr.name)}（${pr.delta >= 0 ? '+' : ''}${fmtScaled(pr.delta, scale)}）</button>`).join('')}
+            ${evalRes.presets.map((pr, idx) => `<button type="button" class="ax-chip ${Math.abs((evalRes.delta ?? 0) - pr.delta) < 1e-4 ? 'on' : ''}" data-act="vx-f-preset" data-id="${idx}" data-item="${h(itemId)}" data-ver="${h(versionId)}">${h(pr.name)}（${pr.delta >= 0 ? '+' : ''}${fmtScaled(pr.delta, scale)}）</button>`).join('')}
           </div>` : ''}
-          <div id="vx-flow-ribbons">${renderConstraintFlowSvg(payload, evalRes)}</div>
+          <div id="vx-flow-ribbons">${renderConstraintFlowSvg(payload, evalRes, itemId, versionId)}</div>
           <div class="ax-sliders">
             ${evalRes.bounds.map((b, i) => `
               <label class="ax-slider">
@@ -595,6 +594,7 @@
           <strong>${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>
         </div>`;
       }).join('')}
+      ${payload.rows.length > 40 ? `<p class="subtitle">仅预览前 40 / ${payload.rows.length} 行，展开表格可查看全部数据。</p>` : ''}
     </div>`;
   }
 
@@ -611,6 +611,7 @@
   function renderInquiryGraph(ctx, focusId) {
     const { state } = ctx;
     const nodes = state.items.slice(0, 48);
+    const graphTruncated = state.items.length > 48;
     if (!nodes.length) return '<div class="empty">暂无记录。</div>';
     const pos = new Map();
     const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(nodes.length))));
@@ -646,6 +647,7 @@
           </g>`;
         }).join('')}
       </svg>
+      ${graphTruncated ? `<p class="subtitle" style="padding:8px 12px;margin:0">图中展示前 48 / ${state.items.length} 条记录。</p>` : ''}
     </div>`;
   }
 
@@ -788,7 +790,6 @@
     const ms = spacesOf(defaultItem.id);
     const rels = state.relations.filter(r => r.from === defaultItem.id || r.to === defaultItem.id);
     const impact = M().impactAnalysis(state, defaultItem.id);
-    const legacy = M().parseLegacyMarker(ver.body);
 
     const lenses = [
       ['structure', '整体结构与关系'],
@@ -861,7 +862,7 @@
           <p>${h(short(ver.body || '暂无正文说明。', 280))}</p>
           <div class="actions" style="margin-top:12px">
             ${payload?.type === 'boundary-model' ? `<button type="button" class="primary" data-act="vx-obj-lens" data-id="boundary">展开自由边界对照 ↗</button>` : ''}
-            ${payload && ['state-model', 'constraint-flow', 'query-tool'].includes(payload.type) ? `<button type="button" class="primary" data-act="vx-open-model" data-id="${h(defaultItem.id)}" data-ver="${h(ver.id)}">在模型台运行 ↗</button>` : ''}
+            ${payload && ['state-model', 'constraint-flow', 'formula-model', 'query-tool'].includes(payload.type) ? `<button type="button" class="primary" data-act="vx-open-model" data-id="${h(defaultItem.id)}" data-ver="${h(ver.id)}">在模型台运行 ↗</button>` : ''}
             ${payload?.type === 'mapping' ? `<button type="button" class="primary" data-act="vx-open-bridge" data-id="${h(defaultItem.id)}">在世界之间查看 ↗</button>` : ''}
             <button type="button" data-act="vx-open-inquiry" data-id="${h(defaultItem.id)}" data-ver="${h(ver.id)}">进入研究台</button>
             <button type="button" data-act="select" data-id="${h(defaultItem.id)}" data-ver="${h(ver.id)}">详情 / 编辑</button>
@@ -976,7 +977,7 @@
           </div>
           ${embeddedModel.payload.type === 'state-model' ? renderStateModelWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
             : embeddedModel.payload.type === 'constraint-flow' ? renderConstraintFlowWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)
-            : embeddedModel.payload.type === 'formula-model' ? renderFormulaWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload,state)
+            : embeddedModel.payload.type === 'formula-model' ? renderFormulaWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload, state, ctx.space(sid))
             : renderBoundaryWorkspace(embeddedModel.itemId, embeddedModel.versionId, embeddedModel.payload)}
         </div>`
       : '';
@@ -1140,7 +1141,7 @@
         if (p.type === 'boundary-model') runner = renderBoundaryWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'constraint-flow') runner = renderConstraintFlowWorkspace(activeItem.id, activeVer.id, p);
         else if (p.type === 'state-model') runner = renderStateModelWorkspace(activeItem.id, activeVer.id, p);
-        else if (p.type === 'formula-model') runner = renderFormulaWorkspace(activeItem.id, activeVer.id, p,state);
+        else if (p.type === 'formula-model') runner = renderFormulaWorkspace(activeItem.id, activeVer.id, p, state, ctx.space(ctx.current));
         else if (p.type === 'query-tool') {
           if (!ui.queryStartId || !state.items.some(i => i.id === ui.queryStartId)) ui.queryStartId = state.items[0]?.id || '';
           runner = renderQueryRunner(ctx, ui.queryStartId, p.steps, { toolItemId: activeItem.id, toolVersionId: activeVer.id });
@@ -1196,7 +1197,7 @@
 
   function renderBridges(ctx) {
     const { state } = ctx;
-    const { findItem, verNum } = pickCtx(ctx);
+    const { verNum } = pickCtx(ctx);
     const bridges = M().collectBridges(state);
     const activeMap = state.items.find(i => i.id === ui.bridgeId && i.versions.at(-1)?.payload?.type === 'mapping')
       || state.items.find(i => i.versions.at(-1)?.payload?.type === 'mapping')
@@ -1366,7 +1367,8 @@
       ui.modelId = 'model-lamps';
     }
     ctx.toast('已载入' + entry.name + '。');
-    ctx.render();
+    if (ctx.workspace.enabled) ctx.render();
+    return true;
   }
 
   function openNewFlowDialog(ctx) {
@@ -1470,15 +1472,15 @@
         <p class="desc">修改观察值、操作和状态转移；应用后将保存为工作区新版本，依赖旧版本的运行快照会自动标为待复核。</p>
         ${ctx.field('模型名称', 'caption', draft.caption || '', 'input', 'required maxlength="140"')}
         <div class="two-col">
-          <div class="field"><label>比较状态 1</label><select data-sm-pair="0">${stateOpts(draft.pair[0])}</select></div>
-          <div class="field"><label>比较状态 2</label><select data-sm-pair="1">${stateOpts(draft.pair[1])}</select></div>
+          <div class="field"><label for="sm-pair-0">比较状态 1</label><select id="sm-pair-0" data-sm-pair="0">${stateOpts(draft.pair[0])}</select></div>
+          <div class="field"><label for="sm-pair-1">比较状态 2</label><select id="sm-pair-1" data-sm-pair="1">${stateOpts(draft.pair[1])}</select></div>
         </div>
         <div class="ax-scroll"><table class="native-table">
-          <thead><tr><th>状态</th><th>观察值</th>${draft.actions.map((a, ai) => `<th><input data-sm-act="${ai}" value="${h(a)}" style="min-width:90px"></th>`).join('')}</tr></thead>
+          <thead><tr><th>状态</th><th>观察值</th>${draft.actions.map((a, ai) => `<th><input aria-label="操作 ${ai + 1} 名称" data-sm-act="${ai}" value="${h(a)}" style="min-width:90px"></th>`).join('')}</tr></thead>
           <tbody>${draft.rows.map((r, ri) => `<tr>
-            <td><input data-sm-cell="${ri},0" value="${h(r[0])}" style="min-width:70px"></td>
-            <td><input data-sm-cell="${ri},1" value="${h(r[1])}" style="min-width:70px"></td>
-            ${draft.actions.map((_, ai) => `<td><select data-sm-cell="${ri},${ai + 2}">${stateOpts(r[ai + 2])}</select></td>`).join('')}
+            <td><input aria-label="第 ${ri + 1} 行状态名" data-sm-cell="${ri},0" value="${h(r[0])}" style="min-width:70px"></td>
+            <td><input aria-label="第 ${ri + 1} 行观察值" data-sm-cell="${ri},1" value="${h(r[1])}" style="min-width:70px"></td>
+            ${draft.actions.map((_, ai) => `<td><select aria-label="状态 ${ri + 1} 执行操作 ${ai + 1} 后的目标状态" data-sm-cell="${ri},${ai + 2}">${stateOpts(r[ai + 2])}</select></td>`).join('')}
           </tr>`).join('')}</tbody>
         </table></div>
         <div class="actions" style="margin-top:8px">
@@ -1726,10 +1728,14 @@
       payload: cloned
     }, '已按映射借用生成新模型。');
     if (ctx.workspace.enabled) {
+      const rel = { id: globalThis.crypto.randomUUID(), from: res.id, to: srcItem.id, type: '借用模型' };
+      ctx.state.relations.push(rel);
       try {
-        ctx.state.relations.push({ id: globalThis.crypto.randomUUID(), from: res.id, to: srcItem.id, type: '借用模型' });
         await ctx.save('已记录借用关系。');
-      } catch {}
+      } catch (err) {
+        ctx.state.relations = ctx.state.relations.filter(r => r.id !== rel.id);
+        ctx.toast('模型已生成，但关系记录失败：' + (err?.message || '请稍后重试。'));
+      }
     } else {
       ctx.state.relations.push({ id: globalThis.crypto.randomUUID(), from: res.id, to: srcItem.id, type: '借用模型' });
       ctx.persistRender();
@@ -1746,7 +1752,8 @@
     if (!leg) return;
     if (leg.kind === 'legacy-atlas') {
       if (!ctx.state.items.some(i => i.id === 'us-econ-sectors')) {
-        await loadPack(ctx, 'us-economy');
+        const loaded = await loadPack(ctx, 'us-economy');
+        if (!loaded) return;
       }
       const p = leg.params || {};
       if (p.lens === 'flow' || p.object === 'trade-credit') {
@@ -1838,7 +1845,7 @@
       modelRef: { itemId, versionId }, params: { ...params, ...(startItemId ? { startItemId } : {}) },
       summary: evaluated.summary, result: evaluated.result, at: new Date().toISOString()
     };
-    const r = ctx.createItem({ kind: 'research', title: '运行快照 · ' + mv.title, body: evaluated.summary, payload: runPayload, author: ctx.state.author });
+    const r = ctx.createItem({ kind: 'research', title: '运行快照 · ' + mv.title, body: evaluated.summary, payload: runPayload, spaceId: ctx.space(ctx.current)?.id || undefined, author: ctx.state.author });
     ctx.state.relations.push({ id: globalThis.crypto.randomUUID(), from: r.id, to: itemId, type: '运行依赖' });
     ctx.persistRender('运行快照已保存：' + modelTitle);
     return r;
@@ -1943,20 +1950,22 @@
       case 'vx-inq-mode': ui.inquiryMode = id; ctx.renderMain(); return true;
       case 'vx-inq-unpin': ui.inquiryPinnedId = ''; ui.inquiryPinnedVersionId = ''; ctx.renderMain(); return true;
       case 'vx-restore-legacy': void restoreLegacyAction(ctx, id, ver).catch(e => ctx.toast(e.message)); return true;
-      case 'vx-open-model':
-        if(ctx.readYear){
-          const payload=state.items.find(i=>i.id===id)?.versions.find(v=>v.id===ver)?.payload;
+      case 'vx-open-model': {
+        const targetItem = state.items.find(i => i.id === id);
+        const targetVer = (ver && targetItem?.versions.find(v => v.id === ver)) || targetItem?.versions.at(-1);
+        if(ctx.readYear && targetVer?.payload?.type==='boundary-model'){
           const year=Number(ctx.readYear);
-          if(payload?.type==='boundary-model' && payload.years.includes(year)){
-            const key=keyOf(id,ver);
+          if(targetVer.payload.years.includes(year)){
+            const key=keyOf(id,targetVer.id);
             ui.boundaryOverride[key]={...ui.boundaryOverride[key],year};
           }
         }
         ui.modelId = id;
-        ui.modelVersionId = ver || state.items.find(i => i.id === id)?.versions.at(-1)?.id || '';
-        ui.modelFilter = state.items.find(i => i.id === id)?.versions.at(-1)?.payload?.type || 'all';
+        ui.modelVersionId = targetVer?.id || '';
+        ui.modelFilter = targetVer?.payload?.type || 'all';
         ctx.navigate('all', 'models');
         return true;
+      }
       case 'vx-pick-model':
         ui.modelId = id;
         ui.modelVersionId = ver || state.items.find(i => i.id === id)?.versions.at(-1)?.id || '';
@@ -1970,10 +1979,11 @@
       case 'vx-f-edit': openEditFlowDialog(ctx, id, ver); return true;
       case 'vx-new-formula': openFormulaEditor(ctx); return true;
       case 'vx-preset': {
-        const p=state.items.find(i=>i.id===id).versions.find(v=>v.id===ver).payload;
-        const c=p.chain, preset=c.presets?.[Number(el.dataset.index)];
-        ui.modelOverride[keyOf(id,ver)]={values:{...preset?.values}};
-        ui.modelOverride[keyOf(c.source.itemId,c.source.versionId)]={values:{...preset?.source}};
+        const p=state.items.find(i=>i.id===id)?.versions.find(v=>v.id===ver)?.payload;
+        const c=p?.chain, preset=c?.presets?.[Number(el.dataset.index)];
+        if(!c||!preset)return true;
+        ui.modelOverride[keyOf(id,ver)]={values:{...preset.values}};
+        ui.modelOverride[keyOf(c.source.itemId,c.source.versionId)]={values:{...preset.source}};
         ctx.renderMain();return true;
       }
       case 'vx-fm-reset':
@@ -1990,12 +2000,12 @@
       case 'vx-run-compare': openRunCompareModal(ctx, id, ver); return true;
       case 'vx-restore-chain': {
         const run=state.items.find(i=>i.id===id)?.versions.find(v=>v.id===ver)?.payload;
-        const m=run.modelRef;
-        const p=state.items.find(i=>i.id===m.itemId)?.versions.find(v=>v.id===m.versionId)?.payload;
+        const m=run?.modelRef;
+        const p=m&&state.items.find(i=>i.id===m.itemId)?.versions.find(v=>v.id===m.versionId)?.payload;
         if(!p?.chain){ctx.toast('找不到原传导模型');return true;}
         const src=p.chain.source;
-        ui.modelOverride[keyOf(src.itemId,src.versionId)]={values:{...run.params.source}};
-        ui.modelOverride[keyOf(m.itemId,m.versionId)]={values:{...run.params.values}};
+        ui.modelOverride[keyOf(src.itemId,src.versionId)]={values:{...run.params?.source}};
+        ui.modelOverride[keyOf(m.itemId,m.versionId)]={values:{...run.params?.values}};
         return handleAction(ctx,'vx-run-reopen',m.itemId,m.versionId,el);
       }
       case 'vx-run-reopen':
@@ -2011,7 +2021,7 @@
       case 'vx-draft-to-reply': {
         const text = trim(readDraft(id, ver));
         if (!text) { ctx.toast('请先在研究草稿里写下内容。'); return true; }
-        void persistNewRecord(ctx, { kind: 'research', title: '研究回应 · ' + short(text, 24), body: text, replyTo: { itemId: id, versionId: ver, stance: '延伸' } }, '已存为独立回应记录。').then(() => { saveDraft(id, ver, ''); ctx.render(); });
+        void persistNewRecord(ctx, { kind: 'research', title: '研究回应 · ' + short(text, 24), body: text, replyTo: { itemId: id, versionId: ver, stance: '延伸' } }, '已存为独立回应记录。').then(() => { saveDraft(id, ver, ''); ctx.render(); }).catch(e => ctx.toast(e.message));
         return true;
       }
       case 'vx-draft-to-branch': {
@@ -2019,7 +2029,8 @@
         if (!text) { ctx.toast('请先在研究草稿里写下内容。'); return true; }
         const it = state.items.find(i => i.id === id);
         const v = it?.versions.find(x => x.id === ver);
-        void persistRevision(ctx, id, ver, v.title, (v.body ? v.body + '\n\n---\n\n' : '') + text, v.payload, '从研究草稿存为分支', '已存为新分支版本。').then(() => { saveDraft(id, ver, ''); ctx.render(); });
+        if (!v) { ctx.toast('找不到目标版本。'); return true; }
+        void persistRevision(ctx, id, ver, v.title, (v.body ? v.body + '\n\n---\n\n' : '') + text, v.payload, '从研究草稿存为分支', '已存为新分支版本。').then(() => { saveDraft(id, ver, ''); ctx.render(); }).catch(e => ctx.toast(e.message));
         return true;
       }
       case 'vx-extract-model': {
@@ -2027,12 +2038,16 @@
         const v = it?.versions.find(x => x.id === ver);
         if (!v?.payload) return true;
         void persistNewRecord(ctx, { kind: 'tool', title: '独立模型 · ' + v.title, body: '从研究页提取的独立可共用模型。', payload: structuredClone(v.payload) }, '已提取为独立共用模型。').then(async res => {
-          ctx.state.relations.push({ id: globalThis.crypto.randomUUID(), from: id, to: res.id, type: '依赖' });
+          const rel = { id: globalThis.crypto.randomUUID(), from: id, to: res.id, type: '依赖' };
+          ctx.state.relations.push(rel);
           ui.modelId = res.id; ui.modelVersionId = res.versionId;
-          if (ctx.workspace.enabled) await ctx.save('已建立模型依赖关系。');
-          else ctx.persistRender('已建立依赖关系，可在「世界之间」复用。');
-          ctx.render();
-        });
+          if (ctx.workspace.enabled) {
+            try { await ctx.save('已建立模型依赖关系。'); }
+            catch (err) { ctx.state.relations = ctx.state.relations.filter(r => r.id !== rel.id); ctx.toast('模型已提取，但关系记录失败：' + (err?.message || '请重试。')); }
+          } else {
+            ctx.persistRender('已建立依赖关系，可在「世界之间」复用。');
+          }
+        }).catch(e => ctx.toast(e.message));
         return true;
       }
       case 'vx-sm-toggle': {
@@ -2040,23 +2055,28 @@
         const v = state.items.find(i => i.id === id)?.versions.find(x => x.id === ver);
         if (!v?.payload) return true;
         const ov = (ui.modelOverride[k] ||= { enabled: v.payload.enabled.slice() });
+        if (!Array.isArray(ov.enabled)) ov.enabled = v.payload.enabled.slice();
         const idx = Number(el.dataset.value);
         ov.enabled[idx] = !ov.enabled[idx];
         ctx.renderMain();
         return true;
       }
       case 'vx-f-edge': {
-        const mv = modVer();
+        const targetId = el.dataset.item || ui.modelId;
+        const targetItem = state.items.find(i => i.id === targetId);
+        const mv = (ver && targetItem?.versions.find(v => v.id === ver)) || modVer();
         if (!mv?.payload) return true;
-        const k = keyOf(ui.modelId, mv.id);
+        const k = keyOf(targetId, mv.id);
         (ui.modelOverride[k] ||= {}).selectedEdge = Number(id);
         ctx.renderMain();
         return true;
       }
       case 'vx-f-preset': {
-        const mv = modVer();
+        const targetId = el.dataset.item || ui.modelId;
+        const targetItem = state.items.find(i => i.id === targetId);
+        const mv = (ver && targetItem?.versions.find(v => v.id === ver)) || modVer();
         if (!mv?.payload) return true;
-        const k = keyOf(ui.modelId, mv.id);
+        const k = keyOf(targetId, mv.id);
         const res = M().evaluateConstraintFlow(mv.payload, ui.modelOverride[k] || {});
         const pr = res.presets[Number(id)];
         if (pr) (ui.modelOverride[k] ||= {}).assumptions = pr.assumptions.slice();
@@ -2143,23 +2163,31 @@
       const outEl = document.querySelector(`[data-vx-flow-out="${idx}"]`);
       if (outEl) outEl.textContent = fmtScaled(evalRes.assumptions[idx], scale);
       const rib = document.getElementById('vx-flow-ribbons');
-      if (rib) rib.innerHTML = renderConstraintFlowSvg(mv.payload, evalRes);
+      if (rib) rib.innerHTML = renderConstraintFlowSvg(mv.payload, evalRes, id, ver);
       const det = document.getElementById('vx-flow-detail');
       if (det) det.innerHTML = renderConstraintFlowDetail(id, ver, mv.payload, evalRes);
       return;
     }
     if(e.target.matches('[data-chain-var]')){
       const {id,ver,up,chainVar}=e.target.dataset;
-      const p=ctx.state.items.find(i=>i.id===id).versions.find(v=>v.id===ver).payload;
+      const p=ctx.state.items.find(i=>i.id===id)?.versions.find(v=>v.id===ver)?.payload;
+      if(!p?.chain)return;
       const src=p.chain.source,k=keyOf(id,ver);
       const ov=(ui.modelOverride[up==='1'?keyOf(src.itemId,src.versionId):k]||={});
       (ov.values||={})[chainVar]=Number(e.target.value);
-      const box=e.target.closest('.relay'), output=box.querySelector('.relay-live');
-      const unit=(up==='1'?M().chainSpec(p,ctx.state).src:p).inputs.find(i=>i.id===chainVar).unit;
-      e.target.closest('label').querySelector('output').textContent=flowNum(Number(e.target.value))+' '+(unit||'');
-      try{
-        output.innerHTML=flowReport(M().transmit(p,scenarioParams(p,k),ctx.state),p,ctx.state);
-      }catch(error){output.textContent=error.message;}
+      const box=e.target.closest('.relay'), output=box?.querySelector('.relay-live');
+      const unit=(up==='1'?M().chainSpec(p,ctx.state).src:p).inputs.find(i=>i.id===chainVar)?.unit;
+      const outEl=e.target.closest('label')?.querySelector('output');
+      if(outEl)outEl.textContent=flowNum(Number(e.target.value))+' '+(unit||'');
+      if(output){
+        if(!box._chainRaf){
+          box._chainRaf=requestAnimationFrame(()=>{
+            box._chainRaf=0;
+            try{output.innerHTML=flowReport(M().transmit(p,scenarioParams(p,k),ctx.state),p,ctx.state);}
+            catch(error){output.textContent=error.message;}
+          });
+        }
+      }
       return;
     }
     if (e.target.matches('[data-vx-fm-input]')) {
@@ -2172,7 +2200,7 @@
       ov.values ||= {};
       ov.values[varId] = Number(e.target.value);
       const inpDef = mv.payload.inputs.find(x => x.id === varId);
-      const outSpan = document.querySelector(`[data-vx-fm-in-out="${varId}"]`);
+      const outSpan = e.target.closest('.fm-card')?.querySelector(`[data-vx-fm-in-out="${CSS.escape(varId)}"]`) || document.querySelector(`[data-vx-fm-in-out="${CSS.escape(varId)}"]`);
       if (outSpan) outSpan.textContent = `${ov.values[varId]}${inpDef?.unit ? ' ' + inpDef.unit : ''}`;
       const outBox = document.getElementById('vx-fm-outputs');
       if (outBox) outBox.innerHTML = renderFormulaOutputs(M().evaluateFormulaModel(mv.payload, ov), mv.payload);

@@ -1,7 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,readFile,rename,writeFile} from 'node:fs/promises';
+import {mkdir,open,readFile,rename,unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {WorkspaceError} from './store.js';
+import {getWorkspaceIndex} from './workspace.js';
 
 const digest=(...fields)=>createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 const fail=(status,message)=>{throw new WorkspaceError(status,'workspace_agent',message)};
@@ -35,7 +36,10 @@ export function createAgentBridge(directory, {
         body:input?JSON.stringify(input):undefined
       });
     }catch{fail(502,'未能确认 Agent 是否收到请求。重试同一个问题会复用请求编号。')}
-    const data=await r.json().catch(()=>null);
+    const rawText=await r.text().catch(()=>'');
+    if(rawText.length>1024*1024)fail(502,'Agent 服务响应过大。');
+    let data=null;
+    if(rawText){try{data=JSON.parse(rawText)}catch{data=null}}
     if(!r.ok||!data)fail(502,'Agent 服务返回 '+r.status+'。请检查通道、授权和工作区额度。');
     return data;
   }
@@ -44,11 +48,12 @@ export function createAgentBridge(directory, {
     if(method!=='POST'||!['/agent/trigger','/agent/status'].includes(path))fail(404,'未知操作。');
     if(!enabled)fail(503,'此服务尚未配置工作区 Agent。');
     const {spaceId,itemId,base}=body.data||{};
-    const {state,revision}=await workspace.snapshot(actor);
-    const sp=state.spaces.find(s=>s.id===spaceId);
-    const q=state.items.find(i=>i.id===itemId);
+    const {state,revision}=await (workspace.snapshotReadOnly?workspace.snapshotReadOnly(actor):workspace.snapshot(actor));
+    const idx=getWorkspaceIndex(state);
+    const sp=idx.spacesById.get(spaceId);
+    const q=idx.itemsById.get(itemId);
     const v=q?.versions[0];
-    if(!sp||!sp.refs.some(r=>r.itemId===itemId)||q?.kind!=='question'||v?.id!==base||
+    if(!sp||!idx.spaceRefMaps.get(spaceId)?.has(itemId)||q?.kind!=='question'||v?.id!==base||
        v.replyTo?.stance!=='与 Agent 讨论'||!v.body.trim()||v.body.length>8000)fail(422,'需要本空间内带出处的研究问题。');
     const key=digest(directory,channel,spaceId,itemId,base,v.body);
     const file=join(folder,key+'.json');
@@ -56,8 +61,12 @@ export function createAgentBridge(directory, {
     async function save(data){
       const tmp=join(folder,randomUUID()+'.tmp');
       await mkdir(folder,{recursive:true,mode:0o700});
-      await writeFile(tmp,JSON.stringify(data),{flag:'wx',mode:0o600});
-      await rename(tmp,file);
+      const handle=await open(tmp,'wx',0o600);
+      let moved=false;
+      try{
+        try{await handle.writeFile(JSON.stringify(data),'utf8');await handle.sync()}finally{await handle.close()}
+        await rename(tmp,file);moved=true;
+      }finally{if(!moved)await unlink(tmp).catch(()=>{})}
       return data;
     }
     if(path==='/agent/status'){

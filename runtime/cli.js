@@ -33,39 +33,57 @@ const encode = data => JSON.stringify(data, null, 2) + '\n';
 async function main() {
   if (!command || command === '--help') return usage;
   if (command === 'credential') {
-    const scopes = second === 'owner' ? allScopes : (second || '').split(',').filter(Boolean);
+    if (!first || !second) throw Error('Missing NAME or SCOPE.\n' + usage);
+    const scopes = second === 'owner' ? allScopes : second.split(',').filter(Boolean);
     return createCredential(runtimePaths().access, first, scopes);
   }
   const app = connectWorkspace(process.env);
   if (command === 'share-prepare') {
+    if (!first || !second) throw Error('Missing PROPOSAL or FILE.\n' + usage);
     const text = encodePublication(await app.publicArtifact(first));
     await writeFile(second, text, { flag: 'wx', mode: 0o600 });
     return { file: second, digest: publicationHash(text) };
   }
   if (command === 'share-publish') {
+    if (!first || !second) throw Error('Missing FILE or APPROVED_SHA256.\n' + usage);
     return app.publishPublication({ text: await readFile(first, 'utf8'), digest: second });
   }
-  if (command === 'share-review') return app.reviewPublication(first);
+  if (command === 'share-review') {
+    if (!first) throw Error('Missing PR_NUMBER.\n' + usage);
+    return app.reviewPublication(first);
+  }
   if (command === 'share-import') {
-    return app.importPublication(second || (await app.snapshot()).revision, { pullRequest: first });
+    if (!first) throw Error('Missing PR_NUMBER.\n' + usage);
+    return app.importPublication(second || (await app.head()).revision, { pullRequest: first });
   }
   if (command === 'inspect') {
     const { revision, state, operation } = await app.snapshot();
     return { revision, operation, items: state.items.length, spaces: state.spaces.length, proposals: state.proposals.length };
   }
   if (command === 'search') return app.search(first);
-  if (command === 'record') return app.record(first);
-  if (command === 'compare') return app.comparison(first);
-  if (command === 'validate') return app.migration(await readJson(first));
+  if (command === 'record') {
+    if (!first) throw Error('Missing record ID.\n' + usage);
+    return app.record(first);
+  }
+  if (command === 'compare') {
+    if (!first) throw Error('Missing proposal ID.\n' + usage);
+    return app.comparison(first);
+  }
+  if (command === 'validate') {
+    if (!first) throw Error('Missing FILE.\n' + usage);
+    return app.migration(await readJson(first));
+  }
   const operations = { import: app.import, create: app.createRecord, revise: app.reviseRecord, space: app.createSpace,
     reference: app.reference, unreference: app.unreference, relate: app.createRelation, calculate: app.runCalculation,
     propose: app.propose, decide: app.decide };
   if (Object.hasOwn(operations, command)) {
+    if (!first) throw Error('Missing FILE.\n' + usage);
     const data = await readJson(first);
-    const { revision } = await app.snapshot();
-    return operations[command](second || revision, data);
+    const rev = second || (await app.head()).revision;
+    return operations[command](rev, data);
   }
   if (command === 'export' || command === 'backup') {
+    if (!first) throw Error('Missing output FILE.\n' + usage);
     const snapshot = second ? await app.checkpoint(second) : await app.snapshot();
     await writeFile(first, encode(snapshot.state), { flag: 'wx', mode: 0o600 });
     return { revision: snapshot.revision, file: first };

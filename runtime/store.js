@@ -6,7 +6,9 @@ export const groups = ['items', 'spaces', 'relations', 'proposals', 'events'];
 export const initialRevision = '0'.repeat(64);
 const revisionPattern = /^[a-f0-9]{64}$/;
 const MAX_ARTIFACT_CACHE = 20_000;
-const MAX_MANIFEST_CACHE = 8;
+const MAX_ARTIFACT_CACHE_BYTES = 128 * 1024 * 1024;
+const MAX_KNOWN_DIGESTS = 50_000;
+const MAX_MANIFEST_CACHE = 4;
 const encode = value => JSON.stringify(value, null, 2) + '\n';
 const digest = text => createHash('sha256').update(text).digest('hex');
 
@@ -31,6 +33,15 @@ function lruSet(map, key, value, max) {
   }
 }
 
+function touchSet(set, value, max) {
+  if (set.has(value)) set.delete(value);
+  set.add(value);
+  while (set.size > max) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+}
+
 export class WorkspaceError extends Error {
   constructor(status, code, message, details) {
     super(message);
@@ -48,6 +59,7 @@ export function emptyWorkspace() {
 async function installFile(path, text) {
   const temporary = path + '.' + randomUUID() + '.tmp';
   const file = await open(temporary, 'wx', 0o600);
+  let committed = false;
   try {
     try {
       await file.writeFile(text, 'utf8');
@@ -57,13 +69,21 @@ async function installFile(path, text) {
     }
     try {
       await link(temporary, path);
+      committed = true;
       return true;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
+      committed = true;
       return false;
     }
   } finally {
-    await unlink(temporary);
+    try {
+      await unlink(temporary);
+    } catch (cleanupError) {
+      if (cleanupError.code !== 'ENOENT' && committed) {
+        console.warn('Could not remove temporary workspace file:', cleanupError.message);
+      }
+    }
   }
 }
 
@@ -76,46 +96,78 @@ export async function openStore(workspacePath) {
   let knownHead = initialRevision;
 
   // Content-addressed immutable caches: entries are verified against SHA-256 on load,
-  // deep-frozen so callers can never mutate cached data, and bounded with LRU eviction.
+  // deep-frozen so callers can never mutate cached data, and bounded with LRU + byte budgets.
   const artifactCache = new Map();
+  let artifactCacheBytes = 0;
   const manifestCache = new Map();
   const knownDigests = new Set();
+  const digestByObject = new WeakMap();
+  const inFlightRevisions = new Map();
+
+  function cacheArtifact(id, value, bytes) {
+    if (artifactCache.has(id)) {
+      artifactCacheBytes -= artifactCache.get(id).bytes;
+      artifactCache.delete(id);
+    }
+    artifactCache.set(id, { value, bytes });
+    artifactCacheBytes += bytes;
+    while (artifactCache.size > MAX_ARTIFACT_CACHE || (artifactCache.size > 1 && artifactCacheBytes > MAX_ARTIFACT_CACHE_BYTES)) {
+      const oldestKey = artifactCache.keys().next().value;
+      artifactCacheBytes -= artifactCache.get(oldestKey).bytes;
+      artifactCache.delete(oldestKey);
+    }
+    touchSet(knownDigests, id, MAX_KNOWN_DIGESTS);
+    digestByObject.set(value, id);
+  }
+
+  function evictOldSnapshotBuffers(activeRevision) {
+    for (const [rev, entry] of manifestCache) {
+      if (rev !== activeRevision) entry.snapshotBuffer = null;
+    }
+  }
 
   async function currentRevision() {
-    let revision = knownHead;
-    const visited = new Set();
-    while (true) {
-      if (visited.has(revision)) throw Error('Workspace revision chain has a cycle.');
-      visited.add(revision);
-      let next;
-      try {
-        next = (await readFile(join(transitions, revision), 'utf8')).trim();
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        // Never move the process cache backwards if another request advanced it.
-        if (knownHead !== revision && !visited.has(knownHead)) return currentRevision();
-        knownHead = revision;
-        return revision;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      let revision = knownHead;
+      const visited = new Set();
+      let restart = false;
+      while (true) {
+        if (visited.has(revision)) throw Error('Workspace revision chain has a cycle.');
+        visited.add(revision);
+        let next;
+        try {
+          next = (await readFile(join(transitions, revision), 'utf8')).trim();
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          // Never move the process cache backwards if another request advanced it.
+          if (knownHead !== revision && !visited.has(knownHead)) {
+            restart = true;
+            break;
+          }
+          knownHead = revision;
+          return revision;
+        }
+        if (!revisionPattern.test(next) || next === initialRevision) throw Error('Invalid workspace revision link.');
+        revision = next;
       }
-      if (!revisionPattern.test(next) || next === initialRevision) throw Error('Invalid workspace revision link.');
-      revision = next;
+      if (!restart) break;
     }
+    throw Error('Workspace revision advanced repeatedly during read.');
   }
 
   async function readObject(folder, id, useCache = true) {
     if (!revisionPattern.test(id)) throw Error('Invalid workspace artifact digest.');
     if (useCache && folder === objects && artifactCache.has(id)) {
       const hit = artifactCache.get(id);
-      lruSet(artifactCache, id, hit, MAX_ARTIFACT_CACHE);
-      return hit;
+      cacheArtifact(id, hit.value, hit.bytes);
+      return hit.value;
     }
     const text = await readFile(join(folder, id + '.json'), 'utf8');
     if (digest(text) !== id) throw Error('Workspace artifact failed its integrity check.');
     const value = JSON.parse(text);
     if (useCache && folder === objects) {
       deepFreeze(value);
-      lruSet(artifactCache, id, value, MAX_ARTIFACT_CACHE);
-      knownDigests.add(id);
+      cacheArtifact(id, value, Buffer.byteLength(text, 'utf8'));
     }
     return value;
   }
@@ -126,29 +178,38 @@ export async function openStore(workspacePath) {
       lruSet(manifestCache, revision, hit, MAX_MANIFEST_CACHE);
       return hit;
     }
-    let entry;
-    if (revision === initialRevision) {
-      const state = deepFreeze(emptyWorkspace());
-      entry = { revision, state, operation: null, snapshotBuffer: null };
-    } else {
-      const manifest = await readObject(commits, revision, false);
-      if (manifest.format !== 1) throw Error('Unsupported workspace storage format.');
-      const state = { ...manifest.settings };
-      const groupResults = await Promise.all(groups.map(group =>
-        Promise.all(manifest.artifacts[group].map(async item => {
-          const value = await readObject(objects, item.digest, true);
-          if (value.id !== item.id) throw Error('Workspace artifact ID does not match its manifest.');
-          return value;
-        }))
-      ));
-      for (let i = 0; i < groups.length; i++) {
-        state[groups[i]] = groupResults[i];
+    if (inFlightRevisions.has(revision)) return inFlightRevisions.get(revision);
+    const loading = (async () => {
+      let entry;
+      if (revision === initialRevision) {
+        const state = deepFreeze(emptyWorkspace());
+        entry = { revision, state, operation: null, snapshotBuffer: null };
+      } else {
+        const manifest = await readObject(commits, revision, false);
+        if (manifest.format !== 1) throw Error('Unsupported workspace storage format.');
+        const state = { ...manifest.settings };
+        const groupResults = await Promise.all(groups.map(group =>
+          Promise.all(manifest.artifacts[group].map(async item => {
+            const value = await readObject(objects, item.digest, true);
+            if (value.id !== item.id) throw Error('Workspace artifact ID does not match its manifest.');
+            return value;
+          }))
+        ));
+        for (let i = 0; i < groups.length; i++) {
+          state[groups[i]] = groupResults[i];
+        }
+        deepFreeze(state);
+        entry = { revision, state, operation: deepFreeze(manifest.operation), snapshotBuffer: null };
       }
-      deepFreeze(state);
-      entry = { revision, state, operation: deepFreeze(manifest.operation), snapshotBuffer: null };
+      lruSet(manifestCache, revision, entry, MAX_MANIFEST_CACHE);
+      return entry;
+    })();
+    inFlightRevisions.set(revision, loading);
+    try {
+      return await loading;
+    } finally {
+      inFlightRevisions.delete(revision);
     }
-    lruSet(manifestCache, revision, entry, MAX_MANIFEST_CACHE);
-    return entry;
   }
 
   async function readRevisionFrozen(revision) {
@@ -169,6 +230,7 @@ export async function openStore(workspacePath) {
     const rev = await currentRevision();
     const entry = await readRevisionEntry(rev);
     if (!entry.snapshotBuffer) {
+      evictOldSnapshotBuffers(rev);
       entry.snapshotBuffer = Buffer.from(
         JSON.stringify({ revision: entry.revision, state: entry.state, operation: entry.operation }),
         'utf8'
@@ -178,14 +240,31 @@ export async function openStore(workspacePath) {
   }
 
   async function writeObject(folder, value) {
+    if (folder === objects && value && typeof value === 'object' && Object.isFrozen(value)) {
+      const knownId = digestByObject.get(value);
+      if (knownId && knownDigests.has(knownId)) {
+        touchSet(knownDigests, knownId, MAX_KNOWN_DIGESTS);
+        if (artifactCache.has(knownId)) {
+          const hit = artifactCache.get(knownId);
+          cacheArtifact(knownId, hit.value, hit.bytes);
+          return { id: knownId, cached: hit.value };
+        }
+      }
+    }
     const text = encode(value);
     const id = digest(text);
+    const bytes = Buffer.byteLength(text, 'utf8');
     if (folder === objects && knownDigests.has(id)) {
+      touchSet(knownDigests, id, MAX_KNOWN_DIGESTS);
       if (!artifactCache.has(id)) {
-        const frozen = deepFreeze(structuredClone(value));
-        lruSet(artifactCache, id, frozen, MAX_ARTIFACT_CACHE);
+        // Parse from serialized JSON so cached shape matches on-disk JSON (no undefined own keys).
+        const normalizedValue = deepFreeze(JSON.parse(text));
+        cacheArtifact(id, normalizedValue, bytes);
+      } else {
+        const hit = artifactCache.get(id);
+        cacheArtifact(id, hit.value, hit.bytes);
       }
-      return { id, cached: artifactCache.get(id) };
+      return { id, cached: artifactCache.get(id).value };
     }
     const target = join(folder, id + '.json');
     let exists = false;
@@ -197,10 +276,9 @@ export async function openStore(workspacePath) {
     }
     if (!exists) await installFile(target, text);
     if (folder === objects) {
-      knownDigests.add(id);
-      const frozen = deepFreeze(structuredClone(value));
-      lruSet(artifactCache, id, frozen, MAX_ARTIFACT_CACHE);
-      return { id, cached: frozen };
+      const normalizedValue = deepFreeze(JSON.parse(text));
+      cacheArtifact(id, normalizedValue, bytes);
+      return { id, cached: normalizedValue };
     }
     return { id, cached: null };
   }
@@ -237,17 +315,20 @@ export async function openStore(workspacePath) {
       artifacts[group] = refs;
       frozenState[group] = frozenEntries;
     }
-    const manifest = { format: 1, base, operation, settings, artifacts };
+    const normalizedSettings = JSON.parse(JSON.stringify(settings));
+    const normalizedOperation = operation === null ? null : JSON.parse(JSON.stringify(operation));
+    const manifest = { format: 1, base, operation: normalizedOperation, settings: normalizedSettings, artifacts };
     const { id: revision } = await writeObject(commits, manifest);
     // Linking a fully written file is an atomic compare-and-set on this base.
     // Concurrent services can install at most one successor on the same filesystem.
     if (!await installFile(join(transitions, base), revision + '\n')) throw await conflict();
     knownHead = revision;
-    const nextState = deepFreeze({ ...settings, ...frozenState });
+    evictOldSnapshotBuffers(revision);
+    const nextState = deepFreeze({ ...normalizedSettings, ...frozenState });
     lruSet(manifestCache, revision, {
       revision,
       state: nextState,
-      operation: deepFreeze(structuredClone(operation)),
+      operation: deepFreeze(normalizedOperation),
       snapshotBuffer: null
     }, MAX_MANIFEST_CACHE);
     return { revision };

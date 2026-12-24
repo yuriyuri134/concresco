@@ -12,7 +12,7 @@ try{
  let chat=createSpaceChat(dir,'test',run)
  const send={op:'send',question:'case',origin:'main',delegate:true,target:'here',scope:'A',label:'A',requestId:'this-is-the-request-01'}
  const list=(scope='')=>chat({op:'list',target:'here',scope})
- const wait=()=>new Promise(resolve=>setImmediate(resolve))
+ const wait=()=>chat.whenIdle()
  chat(send);chat(send);await wait()
  assert.equal(calls.length,1)
  assert.equal(list().rows.length,2)
@@ -30,6 +30,7 @@ try{
  assert(calls[2].prompt.includes('answer 1'))
  assert(!calls[2].thread)
  const child=chat({op:'branch',scope:'A',parent:list('A').id,label:'nested',requestId:'this-is-the-request-04'})
+ await chat.flush()
  assert.equal(chat({op:'list',target:child.id}).rows.length,0)
  chat({...send,target:child.id,origin:list('A').id,delegate:false,quote:list('A').rows[0].id,requestId:'this-is-the-request-05'})
  await wait()
@@ -47,7 +48,7 @@ test('space tools execute once per authorized message, persist notes and return 
    const run=async()=>({thread:'a',text:script.length?JSON.stringify(script.shift()):'完成'})
    const chat=createSpaceChat(dir,'test',run)
    const send={op:'send',target:'here',scope:'us',question:'保存笔记',requestId:'us-economy-sample-01',allow:true,delegate:true,origin:'main'}
-   chat(send);await new Promise(r=>setImmediate(r))
+   chat(send);await chat.whenIdle()
    const data=createSpaceChat(dir,'test',run)(send)
    assert(data.duplicate);assert.equal(data.notes.length,1)
    const row=data.rows[0];assert.equal(row.status,'done',row.error)
@@ -117,7 +118,7 @@ test('fresh reads after mutation with exactly one write per repeated operation',
   const run=async()=>({thread:'test',text:JSON.stringify(queries.length?{tool:'research',value:JSON.stringify({op:queries.shift()})}:{tool:'answer',value:'完成'})})
   const chat=createSpaceChat(dir,'test',run,()=>{},host)
   const msg={op:'send',target:'here',question:'检查活动',scope:'test',requestId:'test-activity-read-02',allow:true,access:'write'}
-  chat(msg);await new Promise(r=>setImmediate(r))
+  chat(msg);await chat.whenIdle()
   const row=chat(msg).rows[0]
   assert.equal(row.status,'done',row.error)
   assert.equal(writes,1);assert.equal(reads,2)

@@ -21,7 +21,7 @@ const publicFolder = 'concresco-contributions';
 export function validatePublication(data) {
   const publication = packageSchema.parse(data);
   const text = JSON.stringify(publication);
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b/.test(text)) {
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bsk-[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[bpars]-[A-Za-z0-9-]{10,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/.test(text)) {
     throw Error('The publication contains recognizable credential material.');
   }
   return publication;
@@ -60,13 +60,20 @@ export async function pushPublicationBranch(remote, text, approved, { openPullRe
   const branch = 'concresco/contribution/' + approved.slice(0, 24);
   const path = publicFolder + '/' + approved + '.json';
   const git = (args, cwd = checkout) => exec('git', ['-c', 'core.hooksPath=' + join(root, 'no-hooks'), ...args],
-    { cwd, env: gitEnvironment(), timeout: 60_000, windowsHide: true });
+    { cwd, env: gitEnvironment(), timeout: 60_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true });
   try {
-    await git(['clone', '--no-tags', '--single-branch', '--branch', 'main', '--', remote, checkout], root);
+    await git(['clone', '--depth', '1', '--no-tags', '--single-branch', '--branch', 'main', '--', remote, checkout], root);
     const { stdout: existing } = await git(['ls-remote', '--heads', 'origin', 'refs/heads/' + branch]);
     if (existing.trim()) {
       await git(['fetch', '--no-tags', 'origin', 'refs/heads/' + branch]);
-      const { stdout: change } = await git(['diff', '--name-status', 'origin/main...FETCH_HEAD']);
+      let change;
+      try {
+        ({ stdout: change } = await git(['diff', '--name-status', 'origin/main...FETCH_HEAD']));
+      } catch {
+        await git(['fetch', '--unshallow', '--no-tags', 'origin', 'main']);
+        await git(['fetch', '--no-tags', 'origin', 'refs/heads/' + branch]);
+        ({ stdout: change } = await git(['diff', '--name-status', 'origin/main...FETCH_HEAD']));
+      }
       const { stdout: published } = await git(['show', 'FETCH_HEAD:' + path]);
       if (change.trim() !== 'A\t' + path || published !== text) {
         throw Error('The publication branch exists with a different change.');
@@ -97,7 +104,7 @@ const retryDelays = [400, 1000];
 export function githubPublications(value = 'yuriyuri134/concresco', options = {}) {
   const repository = repositoryName(value);
   const gitRemote = 'https://github.com/' + repository + '.git';
-  const runGh = options.runGh ?? (args => exec('gh', args, { env: gitEnvironment(), timeout: 60_000, windowsHide: true }));
+  const runGh = options.runGh ?? (args => exec('gh', args, { env: gitEnvironment(), timeout: 60_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }));
   async function gh(args) {
     const { stdout } = await runGh(args);
     return stdout.trim();

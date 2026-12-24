@@ -5,9 +5,15 @@ on:
     branches:
       - main
       - 'feature/**'
+      - 'fix/**'
+      - 'muse/**'
   pull_request:
     branches:
       - main
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -28,6 +34,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Syntax check all JS modules
+        run: npm run check
+
       - name: Run unit and integration tests
         run: npm test
 
@@ -41,4 +50,37 @@ jobs:
         run: npm run build
 
       - name: Verify build output
-        run: test -f dist/Concresco.html
+        run: test -f dist/Concresco.html && ! grep -qE '<script[^>]+src=|<link[^>]+rel="stylesheet"' dist/Concresco.html
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check all JS modules
+        run: npm run check
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Build standalone prototype
+        run: npm run build
+
+      - name: Validate PowerShell scripts syntax
+        shell: pwsh
+        run: |
+          Get-ChildItem development\*.ps1 | ForEach-Object {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { throw "Parse errors in $($_.Name): $($errors -join '; ')" }
+          }

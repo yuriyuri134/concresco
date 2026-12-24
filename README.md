@@ -10,14 +10,14 @@ An open environment for collective creation and evolution.
 - Run `npm start` and open [the local workspace](http://127.0.0.1:8000/). Local browser mode enters the workspace directly via a per-process `HttpOnly; SameSite=Strict` loopback cookie (no manual token required in the browser). Set `CONCRESCO_LOCAL_ACTOR` to customize the local browser participant name (defaults to `本地参与者`), or set `CONCRESCO_REQUIRE_BROWSER_TOKEN=1` to require entering a bearer credential in the browser.
 - Run `npm run --silent workspace -- credential AGENT read,propose` (or `owner`) to issue scoped credentials for CLI and MCP clients. Each command prints the token once. Keep it in your password manager or agent secret store.
 - The service uses `~/.concresco/workspaces/default` by default. Set `CONCRESCO_WORKSPACE` to select another directory, `CONCRESCO_ACCESS` to override its separate credential directory, and `CONCRESCO_PORT` to change the loopback port.
-- `npm test` covers table calculations, migration, persistence, concurrency, API/CLI, both MCP transports, and the Git bridge. Run `npx playwright install chromium` then `npm run test:browser` for the browser acceptance test. A local Chrome installation can be selected with `CONCRESCO_BROWSER_CHANNEL=chrome`.
+- `npm test` covers table calculations, models, security invariants, space chat, migration, persistence, concurrency, API/CLI, both MCP transports, the Git bridge, and isolated development/lab boundaries. Run `npm run check` to syntax-check all JS/MJS modules. Run `npx playwright install chromium` then `npm run test:browser` for the browser acceptance test. A local Chrome installation can be selected with `CONCRESCO_BROWSER_CHANNEL=chrome`.
 - `npm run build` generates `dist/Concresco.html`, a standalone browser prototype. The file uses origin-local browser storage so that an existing standalone copy can still be opened and exported.
 
 ### Migration and backup
 
 Open **导入** in the service browser and choose a v0.1–v0.3 JSON export. The preview lists additions and conflicting IDs. An identical import can be repeated safely. The service preserves original content and rejects conflicting IDs, so an import never silently replaces existing records. If the browser has data on the same origin, **迁移浏览器数据** opens the same preview. Older file or browser origins can export JSON.
 
-Set `CONCRESCO_TOKEN` in the process environment for CLI and MCP clients, and set `CONCRESCO_URL` if using a different port. The CLI supports `inspect`, `search`, `record`, `compare`, `create`, `revise`, `space`, `reference`, `unreference`, `relate`, `calculate`, `propose`, `decide`, `validate FILE`, `import FILE`, `export FILE`, and `backup FILE [REVISION]`. Export and backup require a new destination file. Restore by importing the backup into a fresh workspace and checking it before switching over. To check a saved revision or recover attachment files and operation history, retain a copy of the whole workspace directory.
+Set `CONCRESCO_TOKEN` in the process environment for CLI and MCP clients, and set `CONCRESCO_URL` if using a different port. The CLI supports `credential`, `inspect`, `search`, `record`, `compare`, `create`, `revise`, `space`, `reference`, `unreference`, `relate`, `calculate`, `propose`, `decide`, `validate FILE`, `import FILE`, `export FILE`, `backup FILE [REVISION]`, `share-prepare`, `share-publish`, `share-review`, and `share-import`. Export and backup require a new destination file. Restore by importing the backup into a fresh workspace and checking it before switching over. To check a saved revision or recover attachment files and operation history, retain a copy of the whole workspace directory.
 
 ### API and MCP
 
@@ -35,7 +35,7 @@ The server binds to loopback. Cross-device deployment requires separate TLS, aut
 - v0.2: versioned space composition, shared membership, structural proposals and continuing branches.
 - v0.3: typed native tables with versioned contents; row-level textual comparison; two bounded calculations with exact input-version references; separated source files.
 - v0.4: private file-backed workspaces, revision checks, scoped participant credentials, migration, and HTTP, CLI and MCP adapters. Git publication packages text contributions as a separate review artifact.
-- v0.5: unified 6+2 architecture fusing the workspace, research studio, generic native model engines (`state-model`, `boundary-model`, `constraint-flow`, `query-tool`, `mapping`, `run`), staleness detection, impact tracing, cross-world bridges, pure-data world packs (`src/packs.js`), enhanced continuation/model MCP tools, and the controlled `development/` source-evolution bridge.
+- v0.5: unified 6+2 architecture fusing the workspace, research studio, generic native model engines (`state-model`, `boundary-model`, `constraint-flow`, `formula-model` with linked `chain` models, `query-tool`, `mapping`, `run`), nullable table cells with `meta`, orthogonal `epistemic` metadata, pre-import backups, atomic proposal bundles (with `relationUpdates` and `partLinks`), controlled self-loops and dependency-marked relations, staleness detection, impact tracing, cross-world bridges, pure-data world packs (`src/packs.js`), the local `space-chat`/`space-panel` agent bridge, enhanced continuation/model MCP tools, and the controlled `development/` source-evolution & isolated Git lab bridges.
 
 ### Unified workspace & example world packs
 
@@ -43,7 +43,7 @@ The server still starts with an empty workspace. From **工作区总览**, **事
 
 Additional MCP tools exposed alongside v0.4 tools: `concresco_evaluate_model`, `concresco_save_run`, `concresco_list_bridges`, and `concresco_impact_analysis`. `concresco_read_record` and the `research_topic` prompt now return continuation context (`adoptedIn`, `openProposals`, `replies`, and `citations`).
 
-The optional `development/` directory contains the controlled self-evolution MCP bridge (scoped editable allowlist, SHA-256 checks, isolated container test/build checks, rollback, and redacted audit log) and runs independently from the runtime workspace data.
+The optional `development/` directory contains the controlled self-evolution MCP bridges (`core.mjs`, `development.mjs` release bridge, `development-local.mjs`, `muse-engine.mjs`, `muse-server.mjs`, `gemini-dev-profile.mjs`, and `labs.mjs` isolated private Git/Docker labs). All engines enforce scoped allowlists, constant-time SHA-256 credential verification, sanitized subprocess environments, stale-lock recovery, and redacted audit logs. Note: `muse-server.mjs` requires `Authorization: Bearer` headers on all routes (including Gemini) and rejects `Origin` headers.
 
 Read [architecture notes](docs/architecture.md) for working design judgments and unresolved questions. The standalone prototype’s example data are synthetic. The service starts with an empty workspace.
 
@@ -89,6 +89,6 @@ Only a local browser session can call the metered trigger. It sends the question
 
 ## Import notes and carry a workspace
 
-**导入** accepts UTF-8 `.md` and `.markdown` notes up to 3 MiB, with a preview and optional destination space. It keeps source text, normalizes line endings and splits long notes at up to 50,000 characters per record. Existing JSON migration remains separate. Inside a question, import a Markdown answer of up to 50,000 characters via **粘贴回答或选择 Markdown**.
+**导入** accepts UTF-8 `.md`, `.markdown`, `.mdown`, `.mkd`, and `.txt` notes up to 3 MiB, with a preview and optional destination space, as well as `.json` workspace backups. It keeps source text, normalizes line endings and splits long notes at up to 50,000 characters per record. Inside a question, import a Markdown answer of up to 50,000 characters via **粘贴回答或选择 Markdown**.
 
 For a private portable copy, run `node scripts/build.mjs /path/to/private.html /path/to/workspace.json`. The generated HTML contains the supplied data. Keep it outside the repository and share only with intended readers. Changes use browser storage scoped to the included snapshot. Export work before clearing browser storage. The normal build includes no private snapshot.

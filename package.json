@@ -1,6 +1,6 @@
 {
   "name": "concresco",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,7 +8,9 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs development/development.test.mjs development/labs.test.mjs",
+    "check": "node --input-type=module -e \"import {readdirSync,statSync} from 'node:fs';import {join} from 'node:path';import {execFileSync} from 'node:child_process';const walk=d=>readdirSync(d).flatMap(n=>{const p=join(d,n);if(['node_modules','.git','dist'].includes(n))return [];return statSync(p).isDirectory()?walk(p):/\\.m?js$/.test(n)?[p]:[]});const files=walk('.');for(const f of files)execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('Syntax OK:',files.length,'files');\"",
+    "test": "node --test tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs tests/hardening.test.mjs development/development.test.mjs development/labs.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs tests/hardening.test.mjs development/development.test.mjs development/labs.test.mjs",
     "test:browser": "node --test tests/browser.test.mjs",
     "start": "node runtime/server.js",
     "workspace": "node runtime/cli.js",

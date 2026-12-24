@@ -122,10 +122,22 @@ export function buildGeminiDevTools(rawTools) {
       continue;
     }
     const schema = geminiDevSanitizeSchema(tool.inputSchema || { type: 'object', properties: {} });
-    if (!schema || geminiDevSchemaProblem(schema)) continue;
+    const problem = schema ? geminiDevSchemaProblem(schema) : 'unsanitizable';
+    if (problem) {
+      console.warn(`[gemini-dev-profile] dropped tool ${tool.name}: ${problem}`);
+      continue;
+    }
     out.push({ ...tool, inputSchema: schema });
   }
   return out;
+}
+
+const toolListCache = new WeakMap();
+function getExposedTools(tools) {
+  if (toolListCache.has(tools)) return toolListCache.get(tools);
+  const built = buildGeminiDevTools(tools);
+  toolListCache.set(tools, built);
+  return built;
 }
 
 export async function geminiDevRpc(msg, { tools, callTool }) {
@@ -135,7 +147,7 @@ export async function geminiDevRpc(msg, { tools, callTool }) {
   if (msg.id === undefined || msg.id === null) return null;
   const { id, method, params = {} } = msg;
   const response = result => ({ jsonrpc: '2.0', id, result });
-  const exposed = buildGeminiDevTools(tools);
+  const exposed = getExposedTools(tools);
 
   if (method === 'initialize') {
     return response({

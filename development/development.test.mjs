@@ -9,25 +9,22 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createDevelopment } from './development.mjs';
+import { baseMetadata, editablePaths, suiteFiles } from './core.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const trackedSourceFiles = [
-  'index.html', 'studio.html', 'scripts/build.mjs',
-  'src/dialogue.js', 'src/app.js', 'src/browser-workspace.js', 'src/data-table.js', 'src/domain.js', 'src/models.js',
-  'src/packs.js', 'src/studio.js', 'src/style.css', 'src/views-objects.js',
-  'runtime/agent.js', 'runtime/access.js', 'runtime/cli.js', 'runtime/client.js', 'runtime/mcp.js', 'runtime/publication.js',
-  'runtime/server.js', 'runtime/store.js', 'runtime/workspace.js',
-  'tests/browser.test.mjs', 'tests/data-table.test.mjs', 'tests/git.test.mjs', 'tests/journey.mjs', 'tests/models.test.mjs', 'tests/workspace.test.mjs'
-];
-const metadataFiles = ['AGENTS.md', 'package.json'];
+const trackedSourceFiles = [...editablePaths];
+const metadataFiles = [...baseMetadata];
 
-test('development editablePaths all exist in the workspace', () => {
-  const devSrc = readFileSync(join(repoRoot, 'development/development.mjs'), 'utf8');
-  for (const rel of [...trackedSourceFiles, ...metadataFiles, 'development/development.mjs', 'development/development.test.mjs']) {
+test('development editablePaths and suiteFiles cover all files required by npm test', () => {
+  const staged = new Set([...trackedSourceFiles, ...metadataFiles, ...suiteFiles]);
+  for (const rel of staged) {
     assert.ok(existsSync(join(repoRoot, rel)), `Missing file on disk: ${rel}`);
-    if (trackedSourceFiles.includes(rel)) {
-      assert.ok(devSrc.includes(`'${rel}'`), `development.mjs missing editablePath: ${rel}`);
-    }
+  }
+  const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+  const testEntries = pkg.scripts.test.split(/\s+/).filter(tok => /\.(?:m?js)$/.test(tok));
+  assert.ok(testEntries.length > 0);
+  for (const entry of testEntries) {
+    assert.ok(staged.has(entry), `npm test entry missing from isolated dev staging: ${entry}`);
   }
 });
 
@@ -35,11 +32,11 @@ test('the independent development boundary rejects business credentials, extra p
   const work = mkdtempSync(join(tmpdir(), 'concresco-dev-repo-'));
   const state = mkdtempSync(join(tmpdir(), 'concresco-dev-state-'));
   t.after(() => {
-    rmSync(work, { recursive: true, force: true });
-    rmSync(state, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(state, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  for (const rel of [...trackedSourceFiles, ...metadataFiles, 'development/development.mjs', 'development/development.test.mjs']) {
+  for (const rel of [...trackedSourceFiles, ...metadataFiles, ...suiteFiles]) {
     const dest = join(work, rel);
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, `// placeholder ${rel}\n`);
