@@ -1,6 +1,10 @@
 (function () {
   'use strict';
   const raw = location.hash.slice(1);
+  if (!raw || raw.startsWith('read=')) {
+    location.replace('/' + location.hash);
+    return;
+  }
   if (raw === 'notebook' || raw.startsWith('notebook&')) {
     location.replace('/#objects');
     return;
