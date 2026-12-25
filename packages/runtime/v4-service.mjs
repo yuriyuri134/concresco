@@ -23,7 +23,11 @@ import {
   mapLegacyRouteToV4,
   computeFourTierImpact,
   projectSurfacingLedger,
-  resolveIdentityLineage
+  resolveIdentityLineage,
+  resolveAnchorWithEquivalence,
+  resolveParticipationAnchor,
+  evaluateLiveBoundModel,
+  compareCompetingMechanisms
 } from '../core/index.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -145,13 +149,14 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
   }
 
   function getSurfacing(opts = {}) {
+    const scopeId = opts.scopeId || null;
+    const focusPresenceId = opts.focusPresenceId || null;
+    const status = opts.status || 'open';
     return {
-      scopeId: opts.scopeId || null,
-      focusPresenceId: opts.focusPresenceId || null,
-      items: v4Store.index.getSurfacingLedger({
-        scopeId: opts.scopeId || null,
-        focusPresenceId: opts.focusPresenceId || null
-      })
+      scopeId,
+      focusPresenceId,
+      counts: v4Store.index.getSurfacingCounts(scopeId, focusPresenceId),
+      items: v4Store.index.getSurfacingLedger({ scopeId, focusPresenceId, status })
     };
   }
 
@@ -304,13 +309,97 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
     return v4Store.index.getWorkingContext(id);
   }
 
-  async function saveWorkingContext(rawCtx) {
+  function assertIsolatedWrites() {
     if (!allowIsolatedWrites || isProductionPath()) {
       const err = new Error('Isolated write disabled on production workspace');
       err.status = 403;
       err.code = 'PROD_WRITE_BLOCKED';
       throw err;
     }
+  }
+
+  function listEquivalences(presenceId = null) {
+    return v4Store.index.listAnchorEquivalences(presenceId);
+  }
+
+  function resolveAnchorQuery({ anchor, equivalenceId = null, purpose = 'read' } = {}) {
+    if (anchor?.locator?.kind === 'participation:edge' || anchor?.locator?.kind === 'participation:participant') {
+      const part = v4Store.index.getParticipationById(anchor.locator.participationId);
+      const participationsById = new Map(part ? [[part.id, part]] : []);
+      const pres = part?.reifiedPresenceId ? v4Store.index.getPresence(part.reifiedPresenceId) : null;
+      const presencesById = new Map(pres ? [[pres.presence.id, pres]] : []);
+      return resolveParticipationAnchor({ anchor, participationsById, presencesById });
+    }
+    const equivalences = v4Store.index.listAnchorEquivalences(anchor?.presenceId || null);
+    return resolveAnchorWithEquivalence({
+      anchor,
+      equivalenceId,
+      purpose,
+      equivalences,
+      versionLookup: a => {
+        const p = v4Store.index.getPresence(a.presenceId, {
+          scopeId: a.versionRef?.mode === 'adopted' ? a.versionRef.scopeId : null,
+          versionId: a.versionRef?.mode === 'exact' ? a.versionRef.versionId : null,
+          rowLimit: 2000
+        });
+        return p?.activeVersion || null;
+      }
+    });
+  }
+
+  function evaluateLiveModel({ spec, boundaryContract = null, purpose = 'accounting-compute' } = {}) {
+    try {
+      const equivalences = v4Store.index.listAnchorEquivalences();
+      return evaluateLiveBoundModel({
+        spec,
+        boundaryContract,
+        operatorRegistry: opRegistry,
+        resolveBinding: binding => {
+          const res = resolveAnchorWithEquivalence({
+            anchor: binding.anchor,
+            equivalenceId: binding.equivalenceId || null,
+            equivalences,
+            purpose: binding.role === 'accounting-input' ? purpose : 'read',
+            versionLookup: a => {
+              const p = v4Store.index.getPresence(a.presenceId, {
+                scopeId: a.versionRef?.mode === 'adopted' ? a.versionRef.scopeId : null,
+                versionId: a.versionRef?.mode === 'exact' ? a.versionRef.versionId : null,
+                rowLimit: 2000
+              });
+              return p?.activeVersion || null;
+            }
+          });
+          if (res.ok && binding.anchor?.locator?.kind === 'whole') {
+            return { ...res, value: res.value?.representation || res.value };
+          }
+          return res;
+        }
+      });
+    } catch (err) {
+      if (err instanceof SemanticGuardError || err?.code) {
+        return { ok: false, blocked: true, code: err.code, message: err.message, details: err.details || null };
+      }
+      throw err;
+    }
+  }
+
+  function evaluateMethodTemplateDirect({ template, portBindings = {}, premiseAssessments = {}, mode = 'strict', counterfactualOverrides = {}, computeFn = null } = {}) {
+    const fn = computeFn || (ports => ({
+      net_backlog_delta: Number(ports.inflow ?? 0) - Number(ports.capacity ?? 0),
+      price_clearing_signal: Number(ports.inflow ?? 0) > Number(ports.capacity ?? 0) ? 1.15 : 0
+    }));
+    return opRegistry.execute('evaluate-method-template', {
+      template,
+      portBindings,
+      premiseAssessments,
+      mode,
+      counterfactualOverrides,
+      computeFn: fn
+    });
+  }
+
+  async function saveWorkingContext(rawCtx) {
+    assertIsolatedWrites();
     const now = new Date().toISOString();
     const ctx = validateWithSchema(WorkingContextSchema, {
       ...rawCtx,
@@ -322,12 +411,7 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
   }
 
   async function capturePresence(raw = {}) {
-    if (!allowIsolatedWrites || isProductionPath()) {
-      const err = new Error('Isolated write disabled on production workspace');
-      err.status = 403;
-      err.code = 'PROD_WRITE_BLOCKED';
-      throw err;
-    }
+    assertIsolatedWrites();
     const now = new Date().toISOString();
     const pid = raw.id || `spark-${randomUUID().slice(0, 8)}`;
     const vid = `${pid}-v1`;
@@ -369,10 +453,27 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
     listFixtures,
     getFixture,
     mapLegacyRoute,
+    listEquivalences,
+    resolveAnchor: resolveAnchorQuery,
     evaluateSandbox,
+    evaluateLiveModel,
+    evaluateMethodTemplate: evaluateMethodTemplateDirect,
+    compareCompetingMechanisms,
     listWorkingContexts,
     getWorkingContext,
     saveWorkingContext,
-    capturePresence
+    capturePresence,
+    createPresence: input => { assertIsolatedWrites(); return v4Store.createPresence(input); },
+    revisePresence: (id, input) => { assertIsolatedWrites(); return v4Store.revisePresence(id, input); },
+    patchDatasetRows: (id, baseVer, mutations) => { assertIsolatedWrites(); return v4Store.patchDatasetRows(id, baseVer, mutations); },
+    promoteAnchor: input => { assertIsolatedWrites(); return v4Store.promoteAnchor(input); },
+    addAnchorEquivalence: input => { assertIsolatedWrites(); return v4Store.addAnchorEquivalence(input); },
+    createParticipation: input => { assertIsolatedWrites(); return v4Store.createParticipation(input); },
+    reifyParticipation: (id, input) => { assertIsolatedWrites(); return v4Store.reifyParticipation(id, input); },
+    addIdentityAssertion: input => { assertIsolatedWrites(); return v4Store.addIdentityAssertion(input); },
+    createProposal: input => { assertIsolatedWrites(); return v4Store.createProposal(input); },
+    promoteWorkingContext: input => { assertIsolatedWrites(); return v4Store.promoteWorkingContextToProposal(input); },
+    decideProposal: (id, input) => { assertIsolatedWrites(); return v4Store.decideProposal(id, input); },
+    updateSurfacingStatus: (id, input) => { assertIsolatedWrites(); return v4Store.updateSurfacingStatus(id, input); }
   };
 }

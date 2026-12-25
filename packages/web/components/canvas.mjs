@@ -358,7 +358,7 @@ export function renderCanvas(el, state, actions) {
       </div>
       <h1>${esc(v.title || '(无标题)')}</h1>
       <div class="object-meta-row">
-        <span class="uri-pill">${esc(detail.uri)}</span>
+        <span class="uri-pill">${esc(detail.displayUri || detail.uri)}</span>
       </div>
     </div>
 

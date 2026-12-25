@@ -179,3 +179,106 @@ export function checkAnchorDrift(oldVersion, newVersion, anchor, rowFetcher = nu
   }
   return { status: 'stable', before: before.value, after: after.value };
 }
+
+/**
+ * Constraint #4 — Strict AnchorEquivalence Guard
+ * Conceptual or contested equivalences may be traversed for reading/inquiry lineage,
+ * but are MACHINE-BLOCKED from feeding numeric accounting computations!
+ */
+export function resolveAnchorWithEquivalence({
+  anchor,
+  versionLookup,
+  equivalences = [],
+  equivalenceId = null,
+  purpose = 'read',
+  rowFetcher = null
+}) {
+  const getVer = a => (typeof versionLookup === 'function' ? versionLookup(a) : versionLookup?.[a.presenceId]);
+  const directVer = getVer(anchor);
+  const directRes = resolveAnchor(directVer, anchor, rowFetcher);
+
+  // If no equivalence is specified or direct resolution succeeds without needing equivalence mapping
+  if (!equivalenceId) {
+    if (directRes.ok) return { ...directRes, usedEquivalence: null };
+    // Try finding an equivalence targeting/sourcing this presence
+    const matched = equivalences.find(eq =>
+      eq.sourceAnchor?.presenceId === anchor.presenceId || eq.targetAnchor?.presenceId === anchor.presenceId
+    );
+    if (!matched) return { ...directRes, usedEquivalence: null };
+    equivalenceId = matched.id;
+  }
+
+  const eq = equivalences.find(e => e.id === equivalenceId);
+  if (!eq) {
+    return { ok: false, code: ErrorCodes.ANCHOR_NOT_FOUND, reason: `AnchorEquivalence "${equivalenceId}" not found` };
+  }
+
+  const isNumericPurpose = purpose === 'accounting-compute' || purpose === 'numeric-compute';
+  if (isNumericPurpose) {
+    if (eq.semanticPreservation === 'conceptual' || eq.semanticPreservation === 'contested') {
+      const err = new Error(
+        `${ErrorCodes.PSEUDO_EQUIVALENCE_BLOCKED}: Equivalence "${eq.id}" has semanticPreservation="${eq.semanticPreservation}" and cannot feed numeric accounting computation.`
+      );
+      err.code = ErrorCodes.PSEUDO_EQUIVALENCE_BLOCKED;
+      err.details = { equivalenceId: eq.id, semanticPreservation: eq.semanticPreservation, basis: eq.basis };
+      throw err;
+    }
+    if (eq.semanticPreservation === 'unit-converted' && !(Number.isFinite(eq.conversionFactor) && eq.conversionFactor > 0)) {
+      const err = new Error(
+        `${ErrorCodes.PSEUDO_EQUIVALENCE_BLOCKED}: unit-converted equivalence "${eq.id}" requires a positive numeric conversionFactor.`
+      );
+      err.code = ErrorCodes.PSEUDO_EQUIVALENCE_BLOCKED;
+      err.details = { equivalenceId: eq.id, semanticPreservation: eq.semanticPreservation };
+      throw err;
+    }
+  }
+
+  const hopAnchor = eq.sourceAnchor.presenceId === anchor.presenceId ? eq.targetAnchor : eq.sourceAnchor;
+  const hopVer = getVer(hopAnchor);
+  const hopRes = resolveAnchor(hopVer, hopAnchor, rowFetcher);
+  return {
+    ...hopRes,
+    usedEquivalence: {
+      id: eq.id,
+      equivalenceKind: eq.equivalenceKind,
+      semanticPreservation: eq.semanticPreservation,
+      conversionFactor: eq.conversionFactor ?? null,
+      basis: eq.basis
+    }
+  };
+}
+
+/**
+ * Constraint #2 — Lazy Reification Anchor Continuity
+ * Ensures participation:edge / participation:participant anchors remain valid and continuous
+ * BOTH before and after a relation lazily materializes into a full Presence.
+ */
+export function resolveParticipationAnchor({ anchor, participationsById, presencesById = null }) {
+  const loc = anchor?.locator;
+  if (!loc || (loc.kind !== 'participation:edge' && loc.kind !== 'participation:participant')) {
+    return { ok: false, code: ErrorCodes.ANCHOR_NOT_FOUND, reason: 'Anchor is not a participation locator' };
+  }
+  const part = participationsById instanceof Map
+    ? participationsById.get(loc.participationId)
+    : participationsById?.[loc.participationId];
+  if (!part) {
+    return { ok: false, code: ErrorCodes.PARTICIPATION_NOT_FOUND, reason: `Participation "${loc.participationId}" not found` };
+  }
+  let reifiedPresence = null;
+  if (part.reifiedPresenceId && presencesById) {
+    reifiedPresence = presencesById instanceof Map
+      ? presencesById.get(part.reifiedPresenceId) || null
+      : presencesById?.[part.reifiedPresenceId] || null;
+  }
+  return {
+    ok: true,
+    kind: loc.kind,
+    participationId: part.id,
+    participation: part,
+    reified: Boolean(part.reifiedPresenceId),
+    reifiedPresenceId: part.reifiedPresenceId || null,
+    reifiedPresence,
+    continuousAnchor: true
+  };
+}
+

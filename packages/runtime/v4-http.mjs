@@ -143,6 +143,9 @@ export function createV4HttpHandler(service) {
         if (path === '/route-map') {
           return sendJson(res, 200, service.mapLegacyRoute(qp.get('raw') || ''));
         }
+        if (path === '/equivalences') {
+          return sendJson(res, 200, { equivalences: service.listEquivalences(qp.get('presenceId') || null) });
+        }
         if (path === '/contexts') {
           return sendJson(res, 200, { contexts: service.listWorkingContexts(qp.get('scope') || null) });
         }
@@ -154,18 +157,49 @@ export function createV4HttpHandler(service) {
         }
       }
 
+      if (req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        if (path.startsWith('/presences/') && path.endsWith('/rows')) {
+          const id = decodeURIComponent(path.slice('/presences/'.length, -'/rows'.length));
+          const resPatch = await service.patchDatasetRows(id, body.baseVersionId, body);
+          return sendJson(res, 200, resPatch);
+        }
+      }
+
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
-        if (path === '/sandbox/evaluate') {
-          return sendJson(res, 200, service.evaluateSandbox(body));
+        if (path === '/sandbox/evaluate') return sendJson(res, 200, service.evaluateSandbox(body));
+        if (path === '/compute/live-model') return sendJson(res, 200, service.evaluateLiveModel(body));
+        if (path === '/compute/competing-mechanisms') return sendJson(res, 200, service.compareCompetingMechanisms(body));
+        if (path === '/compute/method-template') return sendJson(res, 200, service.evaluateMethodTemplate(body));
+        if (path === '/contexts') return sendJson(res, 201, await service.saveWorkingContext(body));
+        if (path.startsWith('/contexts/') && path.endsWith('/promote')) {
+          const id = decodeURIComponent(path.slice('/contexts/'.length, -'/promote'.length));
+          return sendJson(res, 201, await service.promoteWorkingContext({ ...body, contextId: id }));
         }
-        if (path === '/contexts') {
-          const saved = await service.saveWorkingContext(body);
-          return sendJson(res, 201, saved);
+        if (path === '/sandbox/capture') return sendJson(res, 201, await service.capturePresence(body));
+        if (path === '/presences') return sendJson(res, 201, await service.createPresence(body));
+        if (path.startsWith('/presences/') && path.endsWith('/revisions')) {
+          const id = decodeURIComponent(path.slice('/presences/'.length, -'/revisions'.length));
+          return sendJson(res, 201, await service.revisePresence(id, body));
         }
-        if (path === '/sandbox/capture') {
-          const captured = await service.capturePresence(body);
-          return sendJson(res, 201, captured);
+        if (path === '/anchors/promote') return sendJson(res, 201, await service.promoteAnchor(body));
+        if (path === '/anchors/resolve') return sendJson(res, 200, service.resolveAnchor(body));
+        if (path === '/equivalences') return sendJson(res, 201, await service.addAnchorEquivalence(body));
+        if (path === '/participations') return sendJson(res, 201, await service.createParticipation(body));
+        if (path.startsWith('/participations/') && path.endsWith('/reify')) {
+          const id = decodeURIComponent(path.slice('/participations/'.length, -'/reify'.length));
+          return sendJson(res, 201, await service.reifyParticipation(id, body));
+        }
+        if (path === '/identity-assertions') return sendJson(res, 201, await service.addIdentityAssertion(body));
+        if (path === '/proposals') return sendJson(res, 201, await service.createProposal(body));
+        if (path.startsWith('/proposals/') && path.endsWith('/decide')) {
+          const id = decodeURIComponent(path.slice('/proposals/'.length, -'/decide'.length));
+          return sendJson(res, 200, await service.decideProposal(id, body));
+        }
+        if (path.startsWith('/surfacing/') && path.endsWith('/status')) {
+          const id = decodeURIComponent(path.slice('/surfacing/'.length, -'/status'.length));
+          return sendJson(res, 200, await service.updateSurfacingStatus(id, body));
         }
       }
 

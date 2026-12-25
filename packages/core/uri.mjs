@@ -167,3 +167,46 @@ export function parseConcrescoUri(uri) {
     }
   };
 }
+
+/**
+ * Bug #3 Fix: Decoded UTF-8 URI display without ugly %E9%9D%9E... percent-encoding.
+ */
+export function formatDecodedConcrescoUri(anchor, workspaceName = 'workspace') {
+  try {
+    return decodeURIComponent(formatConcrescoUri(anchor, workspaceName));
+  } catch {
+    return formatConcrescoUri(anchor, workspaceName);
+  }
+}
+
+/**
+ * Bug #3 Fix: Natural human-readable anchor breadcrumb label for UI surfaces.
+ * Example: "金融体系与货币信用 · 量级表与入口 › 非金融企业债务 › 对象"
+ */
+export function formatHumanAnchorLabel(anchor, { titleLookup = null, fallbackTitle = null, relationType = null } = {}) {
+  if (!anchor) return '';
+  const pid = anchor.presenceId;
+  const resolvedTitle = (typeof titleLookup === 'function' ? titleLookup(pid) : titleLookup?.[pid]) || fallbackTitle || pid;
+  const loc = anchor.locator || { kind: 'whole' };
+  switch (loc.kind) {
+    case 'whole':
+      return resolvedTitle;
+    case 'table:row':
+      return `${resolvedTitle} › ${loc.rowKey}`;
+    case 'table:cell':
+      return `${resolvedTitle} › ${loc.rowKey} › ${loc.col}`;
+    case 'table:slice':
+      return `${resolvedTitle} › 切片(${loc.query})`;
+    case 'prose:quote':
+      return `${resolvedTitle} › 引文片段`;
+    case 'participation:edge':
+      return `${resolvedTitle} › 关系(${relationType || loc.participationId})`;
+    case 'participation:participant':
+      return `${resolvedTitle} › 参与方(${loc.role})`;
+    case 'spatiotemporal':
+      return `${resolvedTitle} › 时空(${loc.spec})`;
+    default:
+      return resolvedTitle;
+  }
+}
+

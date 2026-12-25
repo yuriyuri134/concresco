@@ -1,13 +1,27 @@
 import { esc } from './top-bar.mjs';
 import { serializeWorkingContext } from '../state.mjs';
 
+const KIND_LABEL = {
+  correction: '纠正',
+  counterexample: '一手反例',
+  'evidence-extension': '证据与复盘',
+  'mechanism-extension': '机制扩展',
+  'competing-proposal': '竞争提案',
+  'upstream-invalidated': '上游失效',
+  'expired-debt': '过期债务'
+};
+
 export function renderDrawer(el, state, actions) {
   const surfacing = state.fixtureId
     ? (state.fixtureData?.computed?.surfacing || [])
-    : (state.presenceDetail?.surfacing?.length ? state.presenceDetail.surfacing : (state.scopeData?.surfacing || []));
-  const proposals = state.fixtureId
+    : (state.scopeData?.surfacing || []);
+  const allProposals = state.fixtureId
     ? (state.fixtureData?.proposals || [])
     : (state.scopeData?.proposals || []);
+
+  // Bug #2 Fix: Deduplicate open proposals already listed in the Surfacing Queue!
+  const surfacedPropIds = new Set(surfacing.map(s => s.proposalId).filter(Boolean));
+  const archivedProposals = allProposals.filter(p => p.status !== 'open' || !surfacedPropIds.has(p.id));
 
   const tabs = [
     ['surfacing', `回合账 (${surfacing.length})`],
@@ -18,14 +32,14 @@ export function renderDrawer(el, state, actions) {
   let bodyHtml = '';
   if (state.drawerTab === 'surfacing') {
     bodyHtml = `
-      <div class="rail-title">Correction-First 主动浮现队列</div>
+      <div class="rail-title">当前空间主动浮现队列 (${surfacing.length}${state.surfacingCounts && !state.fixtureId ? ` / 全库 ${state.surfacingCounts.workspaceTotal}` : ''})</div>
       ${surfacing.length === 0
-        ? '<div class="drawer-card" style="color:var(--ink-muted)">当前焦点无待决纠正或反例。</div>'
+        ? '<div class="drawer-card" style="color:var(--ink-muted)">当前空间无待决纠正、反例或提案。</div>'
         : surfacing.map(item => `
           <div class="drawer-card" style="${item.kind === 'correction' || item.kind === 'counterexample' ? 'border-left:3px solid var(--danger)' : ''}">
             <div style="display:flex;gap:5px;align-items:center;margin-bottom:3px;flex-wrap:wrap;">
-              <span class="badge ${item.kind === 'correction' || item.kind === 'counterexample' ? 'badge-correction' : 'badge-candidate'}">${esc(item.kind)}</span>
-              <span class="badge badge-neutral">${esc(item.obligation || 'info')}</span>
+              <span class="badge ${item.kind === 'correction' || item.kind === 'counterexample' ? 'badge-correction' : item.kind === 'evidence-extension' ? 'badge-other-scope' : item.kind === 'mechanism-extension' ? 'badge-adopted' : 'badge-candidate'}">${esc(KIND_LABEL[item.kind] || item.kind)}</span>
+              <span class="badge badge-neutral">${esc(item.obligation === 'blocking' ? '须优先核查' : item.obligation === 'action-needed' ? '待审阅' : '提示')}</span>
             </div>
             <div style="font-weight:600">${esc(item.title)}</div>
             <div style="color:var(--ink-muted);margin-top:2px;">${esc((item.summary || '').slice(0, 140))}</div>
@@ -33,8 +47,8 @@ export function renderDrawer(el, state, actions) {
           </div>
         `).join('')}
 
-      <div class="rail-title" style="margin-top:12px;">提案队列 (${proposals.length})</div>
-      ${proposals.slice(0, 10).map(p => `
+      <div class="rail-title" style="margin-top:12px;">已裁决 / 历史提案 (${archivedProposals.length})</div>
+      ${archivedProposals.slice(0, 10).map(p => `
         <div class="drawer-card">
           <div style="display:flex;justify-content:space-between;gap:6px;">
             <span class="badge ${p.status === 'open' ? 'badge-warn' : p.status === 'adopted' ? 'badge-adopted' : 'badge-neutral'}">${esc(p.status)}</span>
@@ -43,7 +57,7 @@ export function renderDrawer(el, state, actions) {
           <div style="font-weight:600;margin-top:3px;">${esc(p.title || p.reason?.slice(0, 48) || p.id)}</div>
           <div style="font-size:11px;color:var(--ink-soft)">作者: ${esc(p.author)}</div>
         </div>
-      `).join('') || '<div class="drawer-card" style="color:var(--ink-muted)">无提案记录</div>'}
+      `).join('') || '<div class="drawer-card" style="color:var(--ink-muted)">无已裁决历史提案</div>'}
     `;
   } else if (state.drawerTab === 'capture') {
     const canPersist = Boolean(state.health?.allowIsolatedWrites);

@@ -127,6 +127,67 @@ export function computeFourTierImpact({
 }
 
 /**
+ * M0 Bug #2 Fix: Semantic Surfacing Classifier
+ * Classifies open proposals by their real relation semantics and context instead of
+ * labeling every pending proposal as "competing-proposal".
+ */
+export function classifyProposalSurfacing(proposal, allOpenProposals = []) {
+  const relTypes = (proposal.bundle?.relations || []).map(r => String(r.type || ''));
+  const text = `${proposal.title || ''} ${proposal.reason || ''}`;
+
+  // 1. Explicit relation types take precedence over free-text keywords!
+  if (relTypes.some(t => /^corrects:/i.test(t))) {
+    return { kind: 'correction', obligation: 'blocking', priority: 95 };
+  }
+  if (relTypes.some(t => /^rebuts:/i.test(t))) {
+    return { kind: 'counterexample', obligation: 'blocking', priority: 90 };
+  }
+  if (relTypes.some(t => /^audit:/i.test(t))) {
+    return { kind: 'evidence-extension', obligation: 'action-needed', priority: 80 };
+  }
+  if (relTypes.some(t => /^plan:competes-with/i.test(t))) {
+    return { kind: 'competing-proposal', obligation: 'action-needed', priority: 72 };
+  }
+  if (relTypes.some(t => /^mechanism:extends/i.test(t))) {
+    return { kind: 'mechanism-extension', obligation: 'action-needed', priority: 75 };
+  }
+
+  // 2. Sibling open proposals targeting the exact same itemId are competing
+  if (proposal.itemId) {
+    const siblings = allOpenProposals.filter(o => o.id !== proposal.id && o.itemId && o.itemId === proposal.itemId);
+    if (siblings.length > 0) {
+      return { kind: 'competing-proposal', obligation: 'action-needed', priority: 72 };
+    }
+  }
+
+  // 3. Fallback text heuristics only when no explicit semantic relation prefix exists
+  if (/纠正|勘误|错误修正/.test(text)) {
+    return { kind: 'correction', obligation: 'blocking', priority: 95 };
+  }
+  if (/一手反例|counterexample|推翻/.test(text)) {
+    return { kind: 'counterexample', obligation: 'blocking', priority: 90 };
+  }
+  if (/实证复盘|证据补充|交叉复核/.test(text)) {
+    return { kind: 'evidence-extension', obligation: 'action-needed', priority: 80 };
+  }
+  if (/并列竞争|竞争方案|竞争提案|competes/i.test(text)) {
+    return { kind: 'competing-proposal', obligation: 'action-needed', priority: 72 };
+  }
+  if (/浮现—回应—回流|机制扩展|回合账设计/.test(text)) {
+    return { kind: 'mechanism-extension', obligation: 'action-needed', priority: 75 };
+  }
+  if (proposal.kind === 'bundle') {
+    const hasDesign = (proposal.bundle?.records || []).some(r => r.kind === 'design');
+    return {
+      kind: hasDesign ? 'mechanism-extension' : 'evidence-extension',
+      obligation: 'action-needed',
+      priority: hasDesign ? 70 : 68
+    };
+  }
+  return { kind: 'evidence-extension', obligation: 'informational', priority: 60 };
+}
+
+/**
  * Pure-function Correction-First Surfacing Ledger.
  * Ensures active corrections and counterexamples ALWAYS surface BEFORE general items.
  */
@@ -136,7 +197,8 @@ export function projectSurfacingLedger({
   presences = [],
   participations = [],
   proposals = [],
-  surfacingItems = []
+  surfacingItems = [],
+  adoptionPointers = []
 }) {
   const items = [];
   const seenIds = new Set();
@@ -163,7 +225,7 @@ export function projectSurfacingLedger({
   // 2. Derive Correction-First items from counterexample / corrects:* participations
   for (const part of participations) {
     const isCorrection = part.participationMode === 'counterexample' ||
-      /correct|纠正|反例|推翻|reconcile/i.test(part.relationType || '');
+      /correct|rebut|纠正|反例|推翻|reconcile/i.test(part.relationType || '');
     if (!isCorrection) continue;
 
     const srcId = part.from || part.participants?.[0]?.anchor?.presenceId;
@@ -214,16 +276,18 @@ export function projectSurfacingLedger({
     });
   }
 
-  // 4. Open competing proposals
-  for (const prop of proposals) {
-    if (prop.status !== 'open') continue;
+  // 4. Open proposals classified by real relation semantics (Fixes M0 Bug #2!)
+  const openProposals = proposals.filter(pr => pr.status === 'open');
+  for (const prop of openProposals) {
     if (scopeId && prop.scopeId && prop.scopeId !== scopeId) continue;
     if (focusPresenceId && prop.itemId && prop.itemId !== focusPresenceId) continue;
+    const cls = classifyProposalSurfacing(prop, openProposals);
     pushUnique({
       id: `surf-prop-${prop.id}`,
-      kind: 'competing-proposal',
-      obligation: 'action-needed',
-      priority: 70,
+      proposalId: prop.id,
+      kind: cls.kind,
+      obligation: cls.obligation,
+      priority: cls.priority,
       title: prop.title || prop.reason?.slice(0, 60) || prop.id,
       summary: prop.reason || '',
       scopeId: prop.scopeId || scopeId || null,
@@ -235,12 +299,47 @@ export function projectSurfacingLedger({
     });
   }
 
+  // 5. Upstream version drift detection (upstream-invalidated)
+  if (adoptionPointers.length > 0) {
+    const adoptedMap = new Map(adoptionPointers.map(ap => [`${ap.scopeId || scopeId}::${ap.presenceId}`, ap.versionId]));
+    for (const part of participations) {
+      if (!part.dependency && part.participationMode !== 'accounting-input' && part.participationMode !== 'live-claim') continue;
+      for (const member of part.participants || []) {
+        const vr = member.anchor?.versionRef;
+        if (vr?.mode !== 'exact') continue;
+        const adoptedVer = adoptedMap.get(`${scopeId}::${member.anchor.presenceId}`);
+        if (adoptedVer && adoptedVer !== vr.versionId && part.participationMode !== 'historical-snapshot') {
+          const tgtId = part.to || part.participants?.find(x => x.anchor?.presenceId !== member.anchor.presenceId)?.anchor?.presenceId;
+          if (!tgtId) continue;
+          if (focusPresenceId && tgtId !== focusPresenceId && member.anchor.presenceId !== focusPresenceId) continue;
+          pushUnique({
+            id: `surf-drift-${part.id}-${member.anchor.presenceId}`,
+            kind: 'upstream-invalidated',
+            obligation: 'action-needed',
+            priority: 82,
+            title: `上游版本已推进：${presenceTitle(member.anchor.presenceId)}`,
+            summary: `引用固定于 ${vr.versionId}，但空间当前已采用 ${adoptedVer}`,
+            scopeId: scopeId || null,
+            targetPresenceId: tgtId,
+            sourceAnchor: member.anchor,
+            status: 'open',
+            producer: 'system-drift-detector',
+            adjudicator: null,
+            recordedAt: null
+          });
+        }
+      }
+    }
+  }
+
   const kindRank = {
     correction: 1,
     counterexample: 2,
     'upstream-invalidated': 3,
-    'competing-proposal': 4,
-    'expired-debt': 5
+    'evidence-extension': 4,
+    'mechanism-extension': 5,
+    'competing-proposal': 6,
+    'expired-debt': 7
   };
 
   items.sort((a, b) => {

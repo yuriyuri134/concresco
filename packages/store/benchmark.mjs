@@ -90,10 +90,16 @@ async function runBenchmark() {
       CREATE TABLE IF NOT EXISTS participations (id TEXT PRIMARY KEY, from_id TEXT, to_id TEXT, relation_type TEXT, lens_id TEXT, polarity TEXT, participation_mode TEXT, dependency INTEGER, dependency_direction TEXT, reified_presence_id TEXT, recorded_at TEXT, json TEXT);
       CREATE TABLE IF NOT EXISTS participation_participants (participation_id TEXT, presence_id TEXT, role TEXT);
       CREATE TABLE IF NOT EXISTS identity_assertions (id TEXT PRIMARY KEY, kind TEXT, disputed INTEGER, recorded_at TEXT, json TEXT);
+      CREATE TABLE IF NOT EXISTS identity_assertion_links (presence_id TEXT NOT NULL, assertion_id TEXT NOT NULL, side TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_ial_presence ON identity_assertion_links(presence_id);
+      CREATE TABLE IF NOT EXISTS anchor_equivalences (id TEXT PRIMARY KEY, source_presence_id TEXT, target_presence_id TEXT, equivalence_kind TEXT, semantic_preservation TEXT, json TEXT);
       CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, scope_id TEXT, item_id TEXT, kind TEXT, title TEXT, status TEXT, author TEXT, at TEXT, json TEXT);
       CREATE TABLE IF NOT EXISTS working_contexts (id TEXT PRIMARY KEY, name TEXT, scope_id TEXT, mode TEXT, updated_at TEXT, json TEXT);
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, scope_id TEXT, at TEXT, author TEXT, text TEXT, json TEXT);
       CREATE TABLE IF NOT EXISTS surfacing_items (id TEXT PRIMARY KEY, scope_id TEXT, target_presence_id TEXT, kind TEXT, priority INTEGER, status TEXT, json TEXT);
+      CREATE TABLE IF NOT EXISTS surfacing_queue (id TEXT PRIMARY KEY, scope_id TEXT, target_presence_id TEXT, source_presence_id TEXT, kind TEXT, obligation TEXT, priority INTEGER, status TEXT, title TEXT, summary TEXT, recorded_at TEXT, json TEXT);
+      CREATE INDEX IF NOT EXISTS idx_sq_scope ON surfacing_queue(scope_id, status, priority DESC);
+      CREATE INDEX IF NOT EXISTS idx_sq_target ON surfacing_queue(target_presence_id, status, priority DESC);
       CREATE TABLE IF NOT EXISTS dataset_rows (presence_id TEXT, version_id TEXT, row_index INTEGER, row_key TEXT, chunk_digest TEXT, chunk_offset INTEGER, search_text TEXT, PRIMARY KEY (presence_id, version_id, row_key));
       CREATE INDEX IF NOT EXISTS idx_dsr_pv_idx ON dataset_rows(presence_id, version_id, row_index);
       CREATE INDEX IF NOT EXISTS idx_pres_rep ON presences(latest_rep_type);
@@ -220,6 +226,25 @@ async function runBenchmark() {
       if (res.rows.length !== 1 || res.rows[0].rowKey !== key) throw new Error(`RowKey lookup failed for ${key}`);
     }
 
+    // 7. Constraint #5: Indexed surfacing queue latency (target < 5ms!)
+    const surfTimes = [];
+    for (let i = 0; i < 20; i++) {
+      const ts = performance.now();
+      roIndex.getSurfacingLedger({ scopeId: 'bench-scope' });
+      roIndex.getSurfacingCounts('bench-scope');
+      surfTimes.push(performance.now() - ts);
+    }
+
+    // 8. Constraint #6: Incremental Copy-on-Write patch of 2 rows on 100,000-row table
+    const tPatch = performance.now();
+    const cowPatch = await cas.patchDatasetChunks(bigPresence.versions[0].representation, {
+      upsertRows: [
+        ['R050001', '新能源', 8888.88],
+        ['R050002', '新能源', 9999.99]
+      ]
+    });
+    const cowPatchMs = Number((performance.now() - tPatch).toFixed(2));
+
     roIndex.close();
     index.close();
 
@@ -231,8 +256,15 @@ async function runBenchmark() {
         fts5TrigramSearch: { p50: percentile(searchTimes, 50), p95: percentile(searchTimes, 95), max: percentile(searchTimes, 100) },
         cjkShortSearch: { p50: percentile(shortSearchTimes, 50), p95: percentile(shortSearchTimes, 95) },
         bigTableMetadataRead: { p50: percentile(readTimes, 50), p95: percentile(readTimes, 95) },
+        indexedSurfacingQuery: { p50: percentile(surfTimes, 50), p95: percentile(surfTimes, 95) },
         bigTable50RowSlice: { p50: percentile(sliceTimes, 50), p95: percentile(sliceTimes, 95) },
-        bigTableRowKeyLookup: { p50: percentile(rowKeyTimes, 50), p95: percentile(rowKeyTimes, 95) }
+        bigTableRowKeyLookup: { p50: percentile(rowKeyTimes, 50), p95: percentile(rowKeyTimes, 95) },
+        bigTableIncrementalRowPatch: {
+          durationMs: cowPatchMs,
+          touchedChunks: cowPatch.touchedChunks,
+          reusedChunks: cowPatch.reusedChunks,
+          totalChunks: cowPatch.totalChunks
+        }
       },
       memory: fmtMem(),
       baseCasRevision: INITIAL_V4_REVISION

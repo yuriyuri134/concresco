@@ -112,8 +112,8 @@ test('Counterexample #6: Browser HTTP, MCP v4, and Space Agent v4 share 100% ide
     const agentSearch = agent.search({ q: '非金融企业', scopeId: 'us-scope' });
     assert.deepEqual(httpSearch, mcpSearch);
     assert.deepEqual(mcpSearch, agentSearch);
-    assert.equal(httpSearch.results[0].adoptionState, 'adopted');
-    assert.ok(httpSearch.results.some(r => r.versionId === 'kw-border-v2' && r.adoptionState === 'adopted'));
+    assert.equal(httpSearch.results[0].adoptionState, 'adopted-here');
+    assert.ok(httpSearch.results.some(r => r.versionId === 'kw-border-v2' && r.adoptionState === 'adopted-here'));
     assert.ok(httpSearch.results.some(r => r.versionId === 'kw-border-v1' && r.adoptionState === 'historical'));
 
     // 2. Presence + Correction-First surfacing parity on claim-174

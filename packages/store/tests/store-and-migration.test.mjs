@@ -75,7 +75,7 @@ test('CAS + SQLite FTS5 dual-layer store: CJK search, chunked dataset, and deter
     assert.equal(r3.mode, 'fts5-trigram');
     assert.equal(r3.results.length, 2);
     assert.equal(r3.results[0].versionId, 'doc-1-v2');
-    assert.equal(r3.results[0].adoptionState, 'adopted');
+    assert.equal(r3.results[0].adoptionState, 'adopted-here');
     assert.equal(r3.results[1].versionId, 'doc-1-v1');
     assert.equal(r3.results[1].adoptionState, 'historical');
 

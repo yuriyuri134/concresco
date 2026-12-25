@@ -18,6 +18,7 @@
     "reconcile:v4": "node packages/store/reconcile.mjs",
     "bench:v4": "node packages/store/benchmark.mjs",
     "preview:v4": "node packages/runtime/preview-server.mjs",
+    "mcp:v4": "node --no-warnings=ExperimentalWarning packages/runtime/v4-mcp-stdio.mjs",
     "start": "node runtime/server.js",
     "workspace": "node runtime/cli.js",
     "mcp": "node runtime/mcp.js"

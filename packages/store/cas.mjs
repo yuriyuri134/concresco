@@ -21,6 +21,7 @@ export const V4_GROUPS = [
   'presences',
   'participations',
   'identityAssertions',
+  'anchorEquivalences',
   'proposals',
   'workingContexts',
   'events',
@@ -70,6 +71,7 @@ export function emptyV4State() {
     presences: [],
     participations: [],
     identityAssertions: [],
+    anchorEquivalences: [],
     proposals: [],
     workingContexts: [],
     events: [],
@@ -244,6 +246,7 @@ export async function openCasStore(directory) {
       presences: [],
       participations: [],
       identityAssertions: [],
+      anchorEquivalences: [],
       proposals: [],
       workingContexts: [],
       events: [],
@@ -359,6 +362,226 @@ export async function openCasStore(directory) {
     return { revision: revDigest, manifest };
   }
 
+  /**
+   * M1 Constraint #6 — Incremental Copy-on-Write Patch for Chunked Large Datasets.
+   * Modifies/deletes/appends specific rows by rowKey, writes ONLY touched chunk artifact(s),
+   * and reuses the EXACT SHA-256 digests of all untouched chunks!
+   */
+  async function patchDatasetChunks(existingRep, {
+    upsertRows = [],
+    deleteRowKeys = [],
+    caliberNote = undefined,
+    releaseVintage = undefined,
+    validPeriod = undefined
+  } = {}) {
+    const deleteSet = new Set(deleteRowKeys.map(String));
+    const upsertMap = new Map();
+    for (const r of upsertRows) {
+      const k = extractRowKey(existingRep, r);
+      if (k === undefined) throw new Error(`Cannot determine rowKey (${existingRep.keyColumn}) for upserted row`);
+      upsertMap.set(String(k), r);
+    }
+
+    const oldChunks = existingRep.rowChunks || [];
+    const nextChunks = [];
+    const handledKeys = new Set();
+    const rowChanges = [];
+    const rewrittenChunks = [];
+    let touchedChunks = 0;
+    let reusedChunks = 0;
+    let globalRowOffset = 0;
+
+    for (let ci = 0; ci < oldChunks.length; ci++) {
+      const chunk = oldChunks[ci];
+      // Fast range skip when keys are lexically ordered (e.g. R000000..R099999)
+      const mayTouch = [...deleteSet, ...upsertMap.keys()].some(k => {
+        if (!chunk.firstKey || !chunk.lastKey) return true;
+        return k >= chunk.firstKey && k <= chunk.lastKey;
+      });
+      if (!mayTouch) {
+        nextChunks.push(chunk);
+        reusedChunks++;
+        globalRowOffset += chunk.count;
+        continue;
+      }
+
+      const loaded = await readRowChunk(chunk.digest);
+      let chunkModified = false;
+      const nextRows = [];
+      for (let i = 0; i < loaded.rows.length; i++) {
+        const raw = loaded.rows[i];
+        const k = extractRowKey(existingRep, raw);
+        const kStr = k !== undefined ? String(k) : '';
+        if (deleteSet.has(kStr)) {
+          chunkModified = true;
+          rowChanges.push({ rowKey: kStr, action: 'delete', rowIndex: globalRowOffset + i });
+          continue;
+        }
+        if (upsertMap.has(kStr)) {
+          const replacement = upsertMap.get(kStr);
+          nextRows.push(replacement);
+          handledKeys.add(kStr);
+          chunkModified = true;
+          rowChanges.push({ rowKey: kStr, action: 'upsert', localRow: replacement });
+        } else {
+          nextRows.push(raw);
+        }
+      }
+
+      if (!chunkModified) {
+        nextChunks.push(chunk);
+        reusedChunks++;
+        globalRowOffset += chunk.count;
+        continue;
+      }
+
+      touchedChunks++;
+      if (nextRows.length > 0) {
+        const digest = await writeJsonObject(rowChunksDir, {
+          format: 'row-chunk-v1',
+          keyColumn: existingRep.keyColumn,
+          columns: existingRep.columns,
+          offset: globalRowOffset,
+          rows: nextRows
+        });
+        const firstKey = extractRowKey(existingRep, nextRows[0]);
+        const lastKey = extractRowKey(existingRep, nextRows[nextRows.length - 1]);
+        nextChunks.push({ digest, count: nextRows.length, firstKey, lastKey });
+        rewrittenChunks.push({
+          oldDigest: chunk.digest,
+          newDigest: digest,
+          startIndex: globalRowOffset,
+          rows: nextRows.map((r, i) => ({
+            rowKey: String(extractRowKey(existingRep, r)),
+            rowIndex: globalRowOffset + i,
+            chunkOffset: i,
+            searchText: Array.isArray(r) ? r.join(' ') : Object.values(r).join(' ')
+          }))
+        });
+        for (const ch of rowChanges) {
+          if (ch.action === 'upsert' && !ch.chunkDigest) {
+            const idx = nextRows.findIndex(r => String(extractRowKey(existingRep, r)) === ch.rowKey);
+            if (idx >= 0) {
+              ch.chunkDigest = digest;
+              ch.chunkOffset = idx;
+              ch.rowIndex = globalRowOffset + idx;
+              ch.searchText = Array.isArray(ch.localRow) ? ch.localRow.join(' ') : Object.values(ch.localRow).join(' ');
+              delete ch.localRow;
+            }
+          }
+        }
+        globalRowOffset += nextRows.length;
+      } else {
+        rewrittenChunks.push({ oldDigest: chunk.digest, newDigest: null, startIndex: globalRowOffset, rows: [] });
+      }
+    }
+
+    // Append any new rows not present in existing chunks
+    const newRows = [];
+    for (const [k, r] of upsertMap.entries()) {
+      if (!handledKeys.has(k)) newRows.push(r);
+    }
+    if (newRows.length > 0) {
+      const appendDigest = await writeJsonObject(rowChunksDir, {
+        format: 'row-chunk-v1',
+        keyColumn: existingRep.keyColumn,
+        columns: existingRep.columns,
+        offset: globalRowOffset,
+        rows: newRows
+      });
+      touchedChunks++;
+      nextChunks.push({
+        digest: appendDigest,
+        count: newRows.length,
+        firstKey: extractRowKey(existingRep, newRows[0]),
+        lastKey: extractRowKey(existingRep, newRows[newRows.length - 1])
+      });
+      for (let i = 0; i < newRows.length; i++) {
+        const r = newRows[i];
+        rowChanges.push({
+          rowKey: String(extractRowKey(existingRep, r)),
+          action: 'upsert',
+          chunkDigest: appendDigest,
+          chunkOffset: i,
+          rowIndex: globalRowOffset + i,
+          searchText: Array.isArray(r) ? r.join(' ') : Object.values(r).join(' ')
+        });
+      }
+      globalRowOffset += newRows.length;
+    }
+
+    const nextRep = {
+      ...existingRep,
+      rowCount: globalRowOffset,
+      rowChunks: nextChunks,
+      ...(caliberNote !== undefined ? { caliberNote } : {}),
+      ...(releaseVintage !== undefined ? { releaseVintage } : {}),
+      ...(validPeriod !== undefined ? { validPeriod } : {})
+    };
+
+    return {
+      nextRepresentation: nextRep,
+      touchedChunks,
+      reusedChunks,
+      totalChunks: nextChunks.length,
+      rowChanges,
+      rewrittenChunks
+    };
+  }
+
+  /**
+   * M1 Atomic Multi-Group CAS Transaction
+   * Upserts entries across multiple v4 groups in a SINGLE immutable CAS revision!
+   */
+  async function commitMultiGroup(expectedBase, patchByGroup, operation = null) {
+    const actual = await currentRevision();
+    if (actual !== expectedBase) {
+      const err = new Error(`REVISION_CONFLICT: expected ${expectedBase}, current is ${actual}`);
+      err.code = 'REVISION_CONFLICT';
+      err.currentRevision = actual;
+      throw err;
+    }
+    const prevManifest = await readManifest(expectedBase);
+    const nextGroups = { ...(prevManifest.groups || {}) };
+
+    for (const [group, entries] of Object.entries(patchByGroup || {})) {
+      if (!V4_GROUPS.includes(group)) throw new Error(`Unknown v4 group: ${group}`);
+      if (!Array.isArray(entries) || entries.length === 0) continue;
+      const currentRefs = [...(nextGroups[group] || [])];
+      const indexById = new Map(currentRefs.map((r, idx) => [r.id, idx]));
+      for (const entry of entries) {
+        const normalized = group === 'presences' ? await shardLargeDatasets(entry) : entry;
+        const digest = await writeJsonObject(artifactsDir, normalized);
+        const ref = { id: normalized.id, digest };
+        if (indexById.has(normalized.id)) {
+          currentRefs[indexById.get(normalized.id)] = ref;
+        } else {
+          indexById.set(normalized.id, currentRefs.length);
+          currentRefs.push(ref);
+        }
+      }
+      nextGroups[group] = currentRefs;
+    }
+
+    const manifest = {
+      format: 'concresco-v4-manifest-1',
+      base: expectedBase,
+      at: new Date().toISOString(),
+      operation,
+      settings: prevManifest.settings || {},
+      groups: nextGroups
+    };
+    const revDigest = await writeJsonObject(revisionsDir, manifest);
+    const linked = await installImmutableFile(join(transitionsDir, expectedBase), revDigest + '\n');
+    if (!linked) {
+      const err = new Error(`REVISION_CONFLICT: concurrent write won base ${expectedBase}`);
+      err.code = 'REVISION_CONFLICT';
+      throw err;
+    }
+    knownHead = revDigest;
+    return { revision: revDigest, manifest };
+  }
+
   return {
     root,
     artifactsDir,
@@ -373,7 +596,9 @@ export async function openCasStore(directory) {
     readRowSlice,
     writeJsonObject,
     shardLargeDatasets,
+    patchDatasetChunks,
     commit,
-    commitUpsert
+    commitUpsert,
+    commitMultiGroup
   };
 }

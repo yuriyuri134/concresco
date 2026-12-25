@@ -32,8 +32,20 @@ export const ErrorCodes = Object.freeze({
   PREMISE_VIOLATED: 'PREMISE_VIOLATED',
   PREMISE_UNVERIFIED: 'PREMISE_UNVERIFIED',
   MISSING_PORT_BINDING: 'MISSING_PORT_BINDING',
+  PSEUDO_EQUIVALENCE_BLOCKED: 'PSEUDO_EQUIVALENCE_BLOCKED',
+  COUNTERFACTUAL_PROMOTION_BLOCKED: 'COUNTERFACTUAL_PROMOTION_BLOCKED',
+  AI_AUTO_ADOPT_FORBIDDEN: 'AI_AUTO_ADOPT_FORBIDDEN',
+  PROPOSAL_BASE_CONFLICT: 'PROPOSAL_BASE_CONFLICT',
+  INVALID_BUNDLE: 'INVALID_BUNDLE',
+  PARTICIPATION_NOT_FOUND: 'PARTICIPATION_NOT_FOUND',
   REVISION_CONFLICT: 'REVISION_CONFLICT',
   IMMUTABLE_HISTORY: 'IMMUTABLE_HISTORY'
+});
+
+export const ActorSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(['human', 'ai', 'system']).default('human'),
+  scopes: z.array(z.string()).default(['read'])
 });
 
 // ---------------------------------------------------------------------------
@@ -103,8 +115,28 @@ export const AnchorEquivalenceSchema = z.object({
   targetAnchor: AnchorSchema,
   equivalenceKind: z.enum(['promoted-from', 'split-mapping', 'merged-mapping', 'alias', 'contested-match']),
   semanticPreservation: z.enum(['exact-numeric', 'unit-converted', 'conceptual', 'contested']).default('conceptual'),
+  conversionFactor: z.number().finite().positive().optional(),
   basis: z.string().default(''),
   recordedAt: z.string().min(1)
+});
+
+export const LiveCalculationSpecSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1),
+  bindings: z.array(z.object({
+    alias: z.string().min(1),
+    anchor: AnchorSchema,
+    equivalenceId: z.string().optional(),
+    role: z.enum(['accounting-input', 'deflator', 'causal-factor', 'reference']).default('accounting-input')
+  })).min(1),
+  pipeline: z.array(z.record(z.string(), z.any())).default([]),
+  description: z.string().default('')
+});
+
+export const CompetingMechanismEvalSchema = z.object({
+  competingGroup: z.string().min(1),
+  mechanisms: z.array(z.record(z.string(), z.any())).min(2),
+  observations: z.record(z.string(), z.any()).default({})
 });
 
 // ---------------------------------------------------------------------------
@@ -446,7 +478,15 @@ export const WorkingContextSchema = z.object({
 
 export const SurfacingItemSchema = z.object({
   id: z.string().min(1),
-  kind: z.enum(['correction', 'counterexample', 'competing-proposal', 'upstream-invalidated', 'expired-debt']),
+  kind: z.enum([
+    'correction',
+    'counterexample',
+    'evidence-extension',
+    'mechanism-extension',
+    'competing-proposal',
+    'upstream-invalidated',
+    'expired-debt'
+  ]),
   obligation: z.enum(['blocking', 'action-needed', 'informational']),
   priority: z.number().int().min(0).max(100),
   title: z.string().min(1),

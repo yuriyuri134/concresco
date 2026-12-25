@@ -15,7 +15,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { extractRowKey, rowToObject } from '../core/anchor.mjs';
 import { computeFourTierImpact, projectSurfacingLedger, resolveIdentityLineage } from '../core/truth.mjs';
-import { formatConcrescoUri } from '../core/uri.mjs';
+import { formatConcrescoUri, formatDecodedConcrescoUri, formatHumanAnchorLabel } from '../core/uri.mjs';
 
 const INDEX_FILE = 'index.sqlite';
 const MAX_INLINE_CELL_FTS = 10_000; // index cells in FTS for normal tables; large chunked tables use row_key + LIKE
@@ -34,10 +34,13 @@ function createSchema(db) {
     DROP TABLE IF EXISTS participations;
     DROP TABLE IF EXISTS participation_participants;
     DROP TABLE IF EXISTS identity_assertions;
+    DROP TABLE IF EXISTS identity_assertion_links;
+    DROP TABLE IF EXISTS anchor_equivalences;
     DROP TABLE IF EXISTS proposals;
     DROP TABLE IF EXISTS working_contexts;
     DROP TABLE IF EXISTS events;
     DROP TABLE IF EXISTS surfacing_items;
+    DROP TABLE IF EXISTS surfacing_queue;
     DROP TABLE IF EXISTS dataset_rows;
     DROP TABLE IF EXISTS fts_docs;
     DROP TABLE IF EXISTS fts_cells;
@@ -134,6 +137,24 @@ function createSchema(db) {
       json TEXT NOT NULL
     );
 
+    CREATE TABLE identity_assertion_links (
+      presence_id TEXT NOT NULL,
+      assertion_id TEXT NOT NULL,
+      side TEXT NOT NULL
+    );
+    CREATE INDEX idx_ial_presence ON identity_assertion_links(presence_id);
+
+    CREATE TABLE anchor_equivalences (
+      id TEXT PRIMARY KEY,
+      source_presence_id TEXT NOT NULL,
+      target_presence_id TEXT NOT NULL,
+      equivalence_kind TEXT NOT NULL,
+      semantic_preservation TEXT NOT NULL,
+      json TEXT NOT NULL
+    );
+    CREATE INDEX idx_ae_src ON anchor_equivalences(source_presence_id);
+    CREATE INDEX idx_ae_tgt ON anchor_equivalences(target_presence_id);
+
     CREATE TABLE proposals (
       id TEXT PRIMARY KEY,
       scope_id TEXT,
@@ -175,6 +196,24 @@ function createSchema(db) {
       status TEXT,
       json TEXT NOT NULL
     );
+
+    CREATE TABLE surfacing_queue (
+      id TEXT PRIMARY KEY,
+      scope_id TEXT,
+      target_presence_id TEXT,
+      source_presence_id TEXT,
+      kind TEXT NOT NULL,
+      obligation TEXT NOT NULL,
+      priority INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'open',
+      title TEXT NOT NULL,
+      summary TEXT,
+      recorded_at TEXT,
+      json TEXT NOT NULL
+    );
+    CREATE INDEX idx_sq_scope ON surfacing_queue(scope_id, status, priority DESC);
+    CREATE INDEX idx_sq_target ON surfacing_queue(target_presence_id, status, priority DESC);
+    CREATE INDEX idx_sq_source ON surfacing_queue(source_presence_id, status, priority DESC);
 
     CREATE TABLE dataset_rows (
       presence_id TEXT NOT NULL,
@@ -268,6 +307,8 @@ export function openSqliteIndex(directory) {
     const insPart = db.prepare('INSERT INTO participations(id, from_id, to_id, relation_type, lens_id, polarity, participation_mode, dependency, dependency_direction, reified_presence_id, recorded_at, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     const insPP = db.prepare('INSERT INTO participation_participants(participation_id, presence_id, role) VALUES (?, ?, ?)');
     const insIdA = db.prepare('INSERT INTO identity_assertions(id, kind, disputed, recorded_at, json) VALUES (?, ?, ?, ?, ?)');
+    const insIdALink = db.prepare('INSERT INTO identity_assertion_links(presence_id, assertion_id, side) VALUES (?, ?, ?)');
+    const insAE = db.prepare('INSERT INTO anchor_equivalences(id, source_presence_id, target_presence_id, equivalence_kind, semantic_preservation, json) VALUES (?, ?, ?, ?, ?, ?)');
     const insProp = db.prepare('INSERT INTO proposals(id, scope_id, item_id, kind, title, status, author, at, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     const insCtx = db.prepare('INSERT INTO working_contexts(id, name, scope_id, mode, updated_at, json) VALUES (?, ?, ?, ?, ?, ?)');
     const insEvt = db.prepare('INSERT INTO events(id, scope_id, at, author, text, json) VALUES (?, ?, ?, ?, ?, ?)');
@@ -390,6 +431,19 @@ export function openSqliteIndex(directory) {
 
       for (const ia of state.identityAssertions || []) {
         insIdA.run(ia.id, ia.kind, ia.disputed ? 1 : 0, ia.recordedAt || '', JSON.stringify(ia));
+        for (const sid of ia.subjectIds || []) insIdALink.run(sid, ia.id, 'subject');
+        for (const oid of ia.objectIds || []) insIdALink.run(oid, ia.id, 'object');
+      }
+
+      for (const ae of state.anchorEquivalences || []) {
+        insAE.run(
+          ae.id,
+          ae.sourceAnchor?.presenceId || '',
+          ae.targetAnchor?.presenceId || '',
+          ae.equivalenceKind,
+          ae.semanticPreservation,
+          JSON.stringify(ae)
+        );
       }
 
       for (const prop of state.proposals || []) {
@@ -438,12 +492,112 @@ export function openSqliteIndex(directory) {
       }
     }
 
+    // Build indexed surfacing_queue deterministically ONCE at rebuild time (Constraint #5: <5ms reads!)
+    refreshSurfacingQueue();
+
     return {
       revision: rev,
       counts: getCounts(),
       indexedCells,
       chunkedTablesIndexed: chunkedTargets.length
     };
+  }
+
+  /**
+   * Constraint #5 — Materialize surfacing_queue table for O(log N) <5ms reads at 50k scale.
+   */
+  function refreshSurfacingQueue() {
+    const scopeRows = db.prepare('SELECT id FROM scopes').all();
+    const participations = db.prepare('SELECT json FROM participations').all().map(r => JSON.parse(r.json));
+    const proposals = db.prepare("SELECT json FROM proposals WHERE status = 'open'").all().map(r => JSON.parse(r.json));
+    const explicitSurf = db.prepare('SELECT json FROM surfacing_items').all().map(r => JSON.parse(r.json));
+    const allAdpRows = db.prepare('SELECT scope_id AS scopeId, presence_id AS presenceId, version_id AS versionId FROM adoption_pointers').all();
+
+    // Only load presences referenced by participations/replyTo/explicit items (fast even at 50k!)
+    const referencedIds = new Set();
+    for (const p of participations) {
+      if (p.from) referencedIds.add(p.from);
+      if (p.to) referencedIds.add(p.to);
+    }
+    for (const s of explicitSurf) {
+      if (s.targetPresenceId) referencedIds.add(s.targetPresenceId);
+      if (s.sourceAnchor?.presenceId) referencedIds.add(s.sourceAnchor.presenceId);
+    }
+    const replyRows = db.prepare("SELECT json FROM presences WHERE json LIKE '%\"replyTo\"%'").all();
+    const presences = replyRows.map(r => JSON.parse(r.json));
+    const seenPid = new Set(presences.map(p => p.id));
+    const getP = db.prepare('SELECT json FROM presences WHERE id = ?');
+    for (const pid of referencedIds) {
+      if (seenPid.has(pid)) continue;
+      const r = getP.get(pid);
+      if (r) { presences.push(JSON.parse(r.json)); seenPid.add(pid); }
+    }
+
+    const insQ = db.prepare(`
+      INSERT OR REPLACE INTO surfacing_queue(
+        id, scope_id, target_presence_id, source_presence_id,
+        kind, obligation, priority, status, title, summary, recorded_at, json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const merged = new Map();
+    // Scope-specific projections (to catch scope-local proposals & upstream drift)
+    for (const sc of scopeRows) {
+      const scopeAdp = allAdpRows.filter(a => a.scopeId === sc.id);
+      const items = projectSurfacingLedger({
+        scopeId: sc.id,
+        presences,
+        participations,
+        proposals: proposals.filter(p => !p.scopeId || p.scopeId === sc.id),
+        surfacingItems: explicitSurf.filter(s => !s.scopeId || s.scopeId === sc.id),
+        adoptionPointers: scopeAdp
+      });
+      for (const it of items) {
+        if (!merged.has(it.id)) merged.set(it.id, it);
+      }
+    }
+    // Global/unscoped pass
+    const globalItems = projectSurfacingLedger({
+      scopeId: null,
+      presences,
+      participations,
+      proposals,
+      surfacingItems: explicitSurf
+    });
+    for (const it of globalItems) {
+      if (!merged.has(it.id)) merged.set(it.id, it);
+    }
+
+    // Preserve explicit status overrides from surfacing_items table
+    const overrideStatus = new Map(explicitSurf.map(s => [s.id, s.status]));
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec('DELETE FROM surfacing_queue');
+      for (const it of merged.values()) {
+        const status = overrideStatus.get(it.id) || it.status || 'open';
+        const stored = status === it.status ? it : { ...it, status };
+        insQ.run(
+          stored.id,
+          stored.scopeId || null,
+          stored.targetPresenceId || null,
+          stored.sourceAnchor?.presenceId || null,
+          stored.kind,
+          stored.obligation || 'informational',
+          stored.priority ?? 0,
+          status,
+          stored.title || stored.id,
+          stored.summary || '',
+          stored.recordedAt || null,
+          JSON.stringify(stored)
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return { queued: merged.size };
   }
 
   function getCounts() {
@@ -455,10 +609,12 @@ export function openSqliteIndex(directory) {
       adoptionPointers: count('adoption_pointers'),
       participations: count('participations'),
       identityAssertions: count('identity_assertions'),
+      anchorEquivalences: count('anchor_equivalences'),
       proposals: count('proposals'),
       workingContexts: count('working_contexts'),
       events: count('events'),
       surfacingItems: count('surfacing_items'),
+      surfacingQueue: count('surfacing_queue'),
       datasetRows: count('dataset_rows')
     };
   }
@@ -490,18 +646,91 @@ export function openSqliteIndex(directory) {
   }
 
   function adoptionStatusForVersion(presenceId, versionId, scopeId = null) {
-    const rows = scopeId
-      ? db.prepare('SELECT scope_id, version_id FROM adoption_pointers WHERE presence_id = ? AND scope_id = ?').all(presenceId, scopeId)
-      : db.prepare('SELECT scope_id, version_id FROM adoption_pointers WHERE presence_id = ?').all(presenceId);
-    if (rows.length === 0) return { state: 'candidate', adoptedInScopes: [] };
-    const matchedScopes = rows.filter(r => r.version_id === versionId).map(r => r.scope_id);
-    if (matchedScopes.length > 0) return { state: 'adopted', adoptedInScopes: matchedScopes };
-    return { state: 'historical', adoptedInScopes: [], currentAdoptedVersionId: rows[0].version_id };
+    // Always fetch ALL scopes where this presence is adopted so Bug #1 never misleads users!
+    const allRows = db.prepare(`
+      SELECT ap.scope_id, ap.version_id, s.name AS scope_name
+      FROM adoption_pointers ap
+      LEFT JOIN scopes s ON s.id = ap.scope_id
+      WHERE ap.presence_id = ?
+    `).all(presenceId);
+
+    const matchedAll = allRows
+      .filter(r => r.version_id === versionId)
+      .map(r => ({ scopeId: r.scope_id, scopeName: r.scope_name || r.scope_id, versionId: r.version_id }));
+
+    if (allRows.length === 0) {
+      return {
+        state: 'candidate',
+        adoptedInScopes: [],
+        adoptedScopes: [],
+        inCurrentScope: false,
+        isAdoptedAnywhere: false
+      };
+    }
+
+    if (scopeId) {
+      const scopedRow = allRows.find(r => r.scope_id === scopeId);
+      if (scopedRow && scopedRow.version_id === versionId) {
+        return {
+          state: 'adopted-here',
+          adoptedInScopes: matchedAll.map(m => m.scopeId),
+          adoptedScopes: matchedAll,
+          inCurrentScope: true,
+          isAdoptedAnywhere: true
+        };
+      }
+      if (scopedRow && scopedRow.version_id !== versionId) {
+        return {
+          state: 'historical',
+          adoptedInScopes: matchedAll.map(m => m.scopeId),
+          adoptedScopes: matchedAll,
+          inCurrentScope: false,
+          isAdoptedAnywhere: matchedAll.length > 0,
+          currentAdoptedVersionId: scopedRow.version_id
+        };
+      }
+      // Not adopted in the requested scopeId — distinguish adopted-other vs historical vs candidate!
+      if (matchedAll.length > 0) {
+        return {
+          state: 'adopted-other',
+          adoptedInScopes: matchedAll.map(m => m.scopeId),
+          adoptedScopes: matchedAll,
+          inCurrentScope: false,
+          isAdoptedAnywhere: true
+        };
+      }
+      return {
+        state: 'historical',
+        adoptedInScopes: [],
+        adoptedScopes: [],
+        inCurrentScope: false,
+        isAdoptedAnywhere: false,
+        currentAdoptedVersionId: allRows[0].version_id
+      };
+    }
+
+    if (matchedAll.length > 0) {
+      return {
+        state: 'adopted',
+        adoptedInScopes: matchedAll.map(m => m.scopeId),
+        adoptedScopes: matchedAll,
+        inCurrentScope: true,
+        isAdoptedAnywhere: true
+      };
+    }
+    return {
+      state: 'historical',
+      adoptedInScopes: [],
+      adoptedScopes: [],
+      inCurrentScope: false,
+      isAdoptedAnywhere: false,
+      currentAdoptedVersionId: allRows[0].version_id
+    };
   }
 
   /**
-   * Opt 5 — CJK-Native search distinguishing adopted / historical / candidate states
-   * and returning exact row/column cell hits when matching inside datasets.
+   * Opt 5 + Bug #1 & #3 Fix — CJK-Native search distinguishing adopted-here / adopted-other /
+   * historical / candidate states, returning scope names, humanLabel, and decoded displayUri.
    */
   function search({ q = '', scopeId = null, states = null, includeCells = true, limit = 30, offset = 0 } = {}) {
     const query = String(q || '').trim();
@@ -518,29 +747,33 @@ export function openSqliteIndex(directory) {
       const verRow = db.prepare('SELECT title, body, rep_type, at, release_vintage, valid_time, is_head FROM presence_versions WHERE presence_id = ? AND version_id = ?').get(presenceId, versionId);
       if (!verRow) return;
       const adp = adoptionStatusForVersion(presenceId, versionId, scopeId);
-      // If filtering by scopeId, skip items completely unrelated to scope unless candidate/unscoped explicitly requested
-      if (scopeId && adp.state === 'candidate' && stateFilter && !stateFilter.has('candidate')) return;
-      if (stateFilter && !stateFilter.has(adp.state)) return;
+      if (stateFilter && !stateFilter.has(adp.state) && !(stateFilter.has('adopted') && (adp.state === 'adopted-here' || adp.state === 'adopted-other'))) return;
 
       const anchor = anchorExtra
         ? { presenceId, versionRef: { mode: 'exact', versionId }, locator: { kind: 'table:cell', rowKey: anchorExtra.rowKey, col: anchorExtra.col } }
         : { presenceId, versionRef: { mode: 'exact', versionId }, locator: { kind: 'whole' } };
 
+      const title = verRow.title || '(无标题)';
       candidates.set(key, {
         presenceId,
         versionId,
-        title: verRow.title || '(无标题)',
+        title,
         representationType: verRow.rep_type,
         at: verRow.at,
         validTime: verRow.valid_time,
         releaseVintage: verRow.release_vintage,
         isHead: Boolean(verRow.is_head),
         adoptionState: adp.state,
+        inCurrentScope: adp.inCurrentScope,
+        isAdoptedAnywhere: adp.isAdoptedAnywhere,
+        adoptedScopes: adp.adoptedScopes,
         adoptedInScopes: adp.adoptedInScopes,
         currentAdoptedVersionId: adp.currentAdoptedVersionId || null,
         matchKind,
         snippet: snippet || (verRow.body || '').slice(0, 140),
         uri: formatConcrescoUri(anchor),
+        displayUri: formatDecodedConcrescoUri(anchor),
+        humanLabel: formatHumanAnchorLabel(anchor, { fallbackTitle: title }),
         cellMatches: anchorExtra ? [anchorExtra] : []
       });
     }
@@ -615,8 +848,8 @@ export function openSqliteIndex(directory) {
       }
     }
 
-    // Prioritize adopted > historical > candidate, then exact title match
-    const stateRank = { adopted: 0, historical: 1, candidate: 2 };
+    // Prioritize adopted-here > adopted > adopted-other > historical > candidate, then exact title match
+    const stateRank = { 'adopted-here': 0, adopted: 1, 'adopted-other': 2, historical: 3, candidate: 4 };
     const sorted = [...candidates.values()].sort((a, b) => {
       const sDiff = (stateRank[a.adoptionState] ?? 9) - (stateRank[b.adoptionState] ?? 9);
       if (sDiff !== 0) return sDiff;
@@ -706,11 +939,14 @@ export function openSqliteIndex(directory) {
       };
     }
 
-    const uri = formatConcrescoUri({
+    const wholeAnchor = {
       presenceId,
       versionRef: { mode: 'exact', versionId: activeVersion.id },
       locator: { kind: 'whole' }
-    });
+    };
+    const uri = formatConcrescoUri(wholeAnchor);
+    const displayUri = formatDecodedConcrescoUri(wholeAnchor);
+    const humanLabel = formatHumanAnchorLabel(wholeAnchor, { fallbackTitle: activeVersion.title || presenceId });
 
     const relatedParticipations = db.prepare(`
       SELECT DISTINCT pa.json FROM participations pa
@@ -746,6 +982,8 @@ export function openSqliteIndex(directory) {
       adoptionState,
       adoptedInScopes: adpRows,
       uri,
+      displayUri,
+      humanLabel,
       participations: relatedParticipations,
       surfacing,
       lineage
@@ -869,37 +1107,45 @@ export function openSqliteIndex(directory) {
     };
   }
 
-  function getSurfacingLedger({ scopeId = null, focusPresenceId = null } = {}) {
-    const presences = focusPresenceId
-      ? db.prepare(`
-          SELECT json FROM presences
-          WHERE id = ?
-             OR id IN (SELECT from_id FROM participations WHERE to_id = ?)
-             OR id IN (SELECT to_id FROM participations WHERE from_id = ?)
-             OR id IN (SELECT presence_id FROM presence_versions WHERE json LIKE ?)
-        `).all(focusPresenceId, focusPresenceId, focusPresenceId, `%"itemId":"${focusPresenceId}"%`).map(r => JSON.parse(r.json))
-      : db.prepare('SELECT json FROM presences LIMIT 500').all().map(r => JSON.parse(r.json));
+  /**
+   * Constraint #5 — Fast <5ms indexed Surfacing Queue read (zero full-table scan!)
+   */
+  function getSurfacingLedger({ scopeId = null, focusPresenceId = null, status = 'open', limit = 100 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (status) {
+      clauses.push('status = ?');
+      params.push(status);
+    }
+    if (scopeId) {
+      clauses.push('(scope_id = ? OR scope_id IS NULL)');
+      params.push(scopeId);
+    }
+    if (focusPresenceId) {
+      clauses.push('(target_presence_id = ? OR source_presence_id = ?)');
+      params.push(focusPresenceId, focusPresenceId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    return db.prepare(`
+      SELECT json FROM surfacing_queue
+      ${where}
+      ORDER BY priority DESC, recorded_at DESC
+      LIMIT ?
+    `).all(...params, limit).map(r => JSON.parse(r.json));
+  }
 
-    const participations = focusPresenceId
-      ? db.prepare('SELECT json FROM participations WHERE from_id = ? OR to_id = ?').all(focusPresenceId, focusPresenceId).map(r => JSON.parse(r.json))
-      : db.prepare('SELECT json FROM participations LIMIT 500').all().map(r => JSON.parse(r.json));
-
-    const proposals = scopeId
-      ? db.prepare("SELECT json FROM proposals WHERE status = 'open' AND (scope_id = ? OR scope_id IS NULL)").all(scopeId).map(r => JSON.parse(r.json))
-      : db.prepare("SELECT json FROM proposals WHERE status = 'open'").all().map(r => JSON.parse(r.json));
-
-    const surfacingItems = scopeId
-      ? db.prepare('SELECT json FROM surfacing_items WHERE scope_id = ? OR scope_id IS NULL').all(scopeId).map(r => JSON.parse(r.json))
-      : db.prepare('SELECT json FROM surfacing_items').all().map(r => JSON.parse(r.json));
-
-    return projectSurfacingLedger({
-      scopeId,
-      focusPresenceId,
-      presences,
-      participations,
-      proposals,
-      surfacingItems
-    });
+  /**
+   * Bug #2 Fix: Explicit scoped surfacing counts (workspaceTotal / scopeTotal / focusTotal).
+   */
+  function getSurfacingCounts(scopeId = null, focusPresenceId = null) {
+    const workspaceTotal = db.prepare("SELECT COUNT(*) AS n FROM surfacing_queue WHERE status = 'open'").get().n;
+    const scopeTotal = scopeId
+      ? db.prepare("SELECT COUNT(*) AS n FROM surfacing_queue WHERE status = 'open' AND (scope_id = ? OR scope_id IS NULL)").get(scopeId).n
+      : workspaceTotal;
+    const focusTotal = focusPresenceId
+      ? db.prepare("SELECT COUNT(*) AS n FROM surfacing_queue WHERE status = 'open' AND (target_presence_id = ? OR source_presence_id = ?)").get(focusPresenceId, focusPresenceId).n
+      : scopeTotal;
+    return { workspaceTotal, scopeTotal, focusTotal };
   }
 
   function getImpact(sourcePresenceId, { changeType = 'numeric-data-change' } = {}) {
@@ -924,9 +1170,32 @@ export function openSqliteIndex(directory) {
     return computeFourTierImpact({ sourcePresenceId, changeType, participations, presencesById });
   }
 
+  /**
+   * O(deg) BFS over identity_assertion_links instead of scanning full identity_assertions table!
+   */
   function getIdentityLineage(presenceId) {
-    const allAssertions = db.prepare('SELECT json FROM identity_assertions').all().map(r => JSON.parse(r.json));
-    return resolveIdentityLineage(allAssertions, presenceId);
+    const visited = new Set([presenceId]);
+    const queue = [presenceId];
+    const assertions = new Map();
+    const getLinks = db.prepare('SELECT assertion_id FROM identity_assertion_links WHERE presence_id = ?');
+    const getAssertion = db.prepare('SELECT json FROM identity_assertions WHERE id = ?');
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      for (const row of getLinks.all(cur)) {
+        if (assertions.has(row.assertion_id)) continue;
+        const aRow = getAssertion.get(row.assertion_id);
+        if (!aRow) continue;
+        const a = JSON.parse(aRow.json);
+        assertions.set(a.id, a);
+        for (const nextId of [...(a.subjectIds || []), ...(a.objectIds || [])]) {
+          if (!visited.has(nextId)) {
+            visited.add(nextId);
+            queue.push(nextId);
+          }
+        }
+      }
+    }
+    return resolveIdentityLineage([...assertions.values()], presenceId);
   }
 
   function listProposals({ scopeId = null, status = null, limit = 100 } = {}) {
@@ -973,12 +1242,171 @@ export function openSqliteIndex(directory) {
       presence.createdAt || head.at || '', JSON.stringify(presence)
     );
     const insVer = db.prepare('INSERT OR REPLACE INTO presence_versions(presence_id, version_id, parent_id, title, body, author, at, rep_type, valid_time, release_vintage, change_kind, is_head, row_count, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const delFts = db.prepare('DELETE FROM fts_docs WHERE presence_id = ?');
     const insFtsDoc = db.prepare('INSERT INTO fts_docs(presence_id, version_id, title, body, note) VALUES (?, ?, ?, ?, ?)');
+    delFts.run(presence.id);
     for (let i = 0; i < versions.length; i++) {
       const v = versions[i];
-      insVer.run(presence.id, v.id, v.parent || null, v.title || '', v.body || '', v.author || '', v.at || '', v.representationType || 'document', v.validTime || null, v.releaseVintage || null, v.changeKind || null, i === versions.length - 1 ? 1 : 0, null, JSON.stringify(v));
-      insFtsDoc.run(presence.id, v.id, v.title || '', v.body || '', v.note || '');
+      const rowCount = v.representation?.type === 'dataset'
+        ? (v.representation.rowCount ?? (Array.isArray(v.representation.rows) ? v.representation.rows.length : 0))
+        : null;
+      insVer.run(presence.id, v.id, v.parent || null, v.title || '', v.body || '', v.author || '', v.at || '', v.representationType || 'document', v.validTime || v.representation?.validPeriod || null, v.releaseVintage || v.representation?.releaseVintage || null, v.changeKind || null, i === versions.length - 1 ? 1 : 0, rowCount, JSON.stringify(v));
+      insFtsDoc.run(presence.id, v.id, v.title || '', v.body || '', v.note || v.representation?.caliberNote || '');
     }
+  }
+
+  function syncScope(scope) {
+    db.prepare('INSERT OR REPLACE INTO scopes(id, name, description, default_view, created_at, structure_head, json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      scope.id, scope.name || scope.id, scope.description || '', scope.defaultView || 'flow', scope.createdAt || '', scope.structure?.head || null, JSON.stringify(scope)
+    );
+    db.prepare('DELETE FROM adoption_pointers WHERE scope_id = ?').run(scope.id);
+    const insAdp = db.prepare('INSERT OR REPLACE INTO adoption_pointers(scope_id, presence_id, version_id) VALUES (?, ?, ?)');
+    for (const ptr of scope.pointers || []) {
+      insAdp.run(scope.id, ptr.presenceId, ptr.versionId);
+    }
+  }
+
+  function syncParticipation(part) {
+    db.prepare('INSERT OR REPLACE INTO participations(id, from_id, to_id, relation_type, lens_id, polarity, participation_mode, dependency, dependency_direction, reified_presence_id, recorded_at, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      part.id,
+      part.from || part.participants?.[0]?.anchor?.presenceId || null,
+      part.to || part.participants?.[1]?.anchor?.presenceId || null,
+      part.relationType || 'related',
+      part.lensId || 'default',
+      part.polarity || 'asserted',
+      part.participationMode || null,
+      part.dependency ? 1 : 0,
+      part.dependencyDirection || 'none',
+      part.reifiedPresenceId || null,
+      part.recordedAt || '',
+      JSON.stringify(part)
+    );
+    db.prepare('DELETE FROM participation_participants WHERE participation_id = ?').run(part.id);
+    const insPP = db.prepare('INSERT INTO participation_participants(participation_id, presence_id, role) VALUES (?, ?, ?)');
+    for (const m of part.participants || []) {
+      if (m.anchor?.presenceId) insPP.run(part.id, m.anchor.presenceId, m.role || 'participant');
+    }
+  }
+
+  function syncIdentityAssertion(ia) {
+    db.prepare('INSERT OR REPLACE INTO identity_assertions(id, kind, disputed, recorded_at, json) VALUES (?, ?, ?, ?, ?)').run(
+      ia.id, ia.kind, ia.disputed ? 1 : 0, ia.recordedAt || '', JSON.stringify(ia)
+    );
+    db.prepare('DELETE FROM identity_assertion_links WHERE assertion_id = ?').run(ia.id);
+    const insL = db.prepare('INSERT INTO identity_assertion_links(presence_id, assertion_id, side) VALUES (?, ?, ?)');
+    for (const sid of ia.subjectIds || []) insL.run(sid, ia.id, 'subject');
+    for (const oid of ia.objectIds || []) insL.run(oid, ia.id, 'object');
+  }
+
+  function syncAnchorEquivalence(ae) {
+    db.prepare('INSERT OR REPLACE INTO anchor_equivalences(id, source_presence_id, target_presence_id, equivalence_kind, semantic_preservation, json) VALUES (?, ?, ?, ?, ?, ?)').run(
+      ae.id, ae.sourceAnchor?.presenceId || '', ae.targetAnchor?.presenceId || '', ae.equivalenceKind, ae.semanticPreservation, JSON.stringify(ae)
+    );
+  }
+
+  function syncProposal(prop) {
+    db.prepare('INSERT OR REPLACE INTO proposals(id, scope_id, item_id, kind, title, status, author, at, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      prop.id, prop.scopeId || null, prop.itemId || null, prop.kind || 'single', prop.title || '', prop.status || 'open', prop.author || '', prop.at || '', JSON.stringify(prop)
+    );
+  }
+
+  function syncEvent(evt) {
+    db.prepare('INSERT OR REPLACE INTO events(id, scope_id, at, author, text, json) VALUES (?, ?, ?, ?, ?, ?)').run(
+      evt.id, evt.scopeId || null, evt.at || '', evt.author || '', evt.text || '', JSON.stringify(evt)
+    );
+  }
+
+  function syncSurfacingItem(sf) {
+    db.prepare('INSERT OR REPLACE INTO surfacing_items(id, scope_id, target_presence_id, kind, priority, status, json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      sf.id, sf.scopeId || null, sf.targetPresenceId || null, sf.kind, sf.priority ?? 0, sf.status || 'open', JSON.stringify(sf)
+    );
+  }
+
+  /**
+   * Constraint #6 — O(k) SQLite sync after incremental chunk CoW patch (copies untouched row pointers).
+   */
+  function indexDatasetRowsForVersion(presenceId, versionId, rep, loadedChunks = []) {
+    if (!rep || rep.type !== 'dataset') return;
+    const insRow = db.prepare('INSERT OR REPLACE INTO dataset_rows(presence_id, version_id, row_index, row_key, chunk_digest, chunk_offset, search_text) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (Array.isArray(rep.rows)) {
+        for (let i = 0; i < rep.rows.length; i++) {
+          const r = rep.rows[i];
+          const rk = extractRowKey(rep, r) ?? String(i);
+          const txt = Array.isArray(r) ? r.join(' ') : Object.values(r).join(' ');
+          insRow.run(presenceId, versionId, i, rk, null, null, txt);
+        }
+      } else {
+        let rowIndex = 0;
+        for (const ch of loadedChunks) {
+          for (let j = 0; j < ch.rows.length; j++) {
+            const r = ch.rows[j];
+            const rk = extractRowKey(rep, r) ?? String(rowIndex);
+            const txt = Array.isArray(r) ? r.join(' ') : Object.values(r).join(' ');
+            insRow.run(presenceId, versionId, rowIndex, rk, ch.digest, j, txt);
+            rowIndex++;
+          }
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  function syncDatasetRowPatch(presenceId, baseVersionId, newVersionId, _nextRep, rowChanges, rewrittenChunks = []) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Carry forward untouched row coordinates from baseVersionId in SQLite (fast C-level copy)
+      db.prepare(`
+        INSERT OR REPLACE INTO dataset_rows(presence_id, version_id, row_index, row_key, chunk_digest, chunk_offset, search_text)
+        SELECT presence_id, ?, row_index, row_key, chunk_digest, chunk_offset, search_text
+        FROM dataset_rows WHERE presence_id = ? AND version_id = ?
+      `).run(newVersionId, presenceId, baseVersionId);
+
+      const delByDigest = db.prepare('DELETE FROM dataset_rows WHERE presence_id = ? AND version_id = ? AND chunk_digest = ?');
+      const delRow = db.prepare('DELETE FROM dataset_rows WHERE presence_id = ? AND version_id = ? AND row_key = ?');
+      const insRow = db.prepare('INSERT OR REPLACE INTO dataset_rows(presence_id, version_id, row_index, row_key, chunk_digest, chunk_offset, search_text) VALUES (?, ?, ?, ?, ?, ?, ?)');
+
+      for (const rc of rewrittenChunks) {
+        delByDigest.run(presenceId, newVersionId, rc.oldDigest);
+        for (const r of rc.rows) {
+          insRow.run(presenceId, newVersionId, r.rowIndex, r.rowKey, rc.newDigest, r.chunkOffset, r.searchText || '');
+        }
+      }
+      for (const ch of rowChanges) {
+        if (ch.action === 'delete') delRow.run(presenceId, newVersionId, ch.rowKey);
+        else if (ch.action === 'upsert') insRow.run(presenceId, newVersionId, ch.rowIndex, ch.rowKey, ch.chunkDigest, ch.chunkOffset, ch.searchText || '');
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  function listAnchorEquivalences(presenceId = null) {
+    const rows = presenceId
+      ? db.prepare('SELECT json FROM anchor_equivalences WHERE source_presence_id = ? OR target_presence_id = ?').all(presenceId, presenceId)
+      : db.prepare('SELECT json FROM anchor_equivalences').all();
+    return rows.map(r => JSON.parse(r.json));
+  }
+
+  function getParticipationById(id) {
+    const row = db.prepare('SELECT json FROM participations WHERE id = ?').get(id);
+    return row ? JSON.parse(row.json) : null;
+  }
+
+  function getProposalById(id) {
+    const row = db.prepare('SELECT json FROM proposals WHERE id = ?').get(id);
+    return row ? JSON.parse(row.json) : null;
+  }
+
+  function getSurfacingItemById(id) {
+    const row = db.prepare('SELECT json FROM surfacing_queue WHERE id = ?').get(id);
+    return row ? JSON.parse(row.json) : null;
   }
 
   function queryBitemporal({ scopeId = null, validAt = null, releaseVintage = null, limit = 50, offset = 0 } = {}) {
@@ -1021,14 +1449,29 @@ export function openSqliteIndex(directory) {
     queryDatasetRows,
     traverseGraph,
     getSurfacingLedger,
+    getSurfacingCounts,
+    refreshSurfacingQueue,
     getImpact,
     getIdentityLineage,
+    listAnchorEquivalences,
+    getParticipationById,
+    getProposalById,
+    getSurfacingItemById,
     listProposals,
     listEvents,
     getWorkingContext,
     listWorkingContexts,
     upsertWorkingContext,
     upsertPresence,
+    syncScope,
+    syncParticipation,
+    syncIdentityAssertion,
+    syncAnchorEquivalence,
+    syncProposal,
+    syncEvent,
+    syncSurfacingItem,
+    indexDatasetRowsForVersion,
+    syncDatasetRowPatch,
     queryBitemporal
   };
 }

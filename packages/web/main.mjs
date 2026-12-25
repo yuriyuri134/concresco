@@ -27,8 +27,15 @@ async function loadScope(scopeId, { keepFocus = false } = {}) {
   state.fixtureId = null;
   state.fixtureData = null;
   state.scopeId = scopeId;
-  state.scopeData = await apiGet(`/scopes/${encodeURIComponent(scopeId)}`);
-  state.savedContexts = (await apiGet(`/contexts?scope=${encodeURIComponent(scopeId)}`)).contexts || [];
+  state.sandboxGuardResult = null;
+  const [scopeData, contextsRes, surfacingRes] = await Promise.all([
+    apiGet(`/scopes/${encodeURIComponent(scopeId)}`),
+    apiGet(`/contexts?scope=${encodeURIComponent(scopeId)}`),
+    apiGet(`/surfacing?scope=${encodeURIComponent(scopeId)}`)
+  ]);
+  state.scopeData = scopeData;
+  state.surfacingCounts = surfacingRes.counts || null;
+  state.savedContexts = contextsRes.contexts || [];
   if (!keepFocus) {
     const first = state.scopeData?.presences?.items?.[0];
     if (first) await loadPresence(first.id, null, { replaceHash: true });
@@ -127,6 +134,7 @@ const actions = {
       return;
     }
     const qs = new URLSearchParams({ q, limit: '25' });
+    if (state.scopeId && !state.fixtureId) qs.set('scope', state.scopeId);
     state.searchResult = await apiGet(`/search?${qs.toString()}`);
     renderSearchOverlay(document.getElementById('search-results-panel'), state, actions);
   },

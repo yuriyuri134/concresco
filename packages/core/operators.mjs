@@ -258,12 +258,22 @@ export function opPiecewiseThreshold({ dataset, column, bands }) {
 }
 
 /**
- * Opt 3 — Premise-Gated Method Template Evaluation
+ * Opt 3 + Constraint #3 — 3-Tier Premise-Gated Method Template Evaluation
  *
- * Checks every required premise mapping FIRST. If any hard premise is `violated`
- * or `challenged`, dependent outputs are quarantined instead of emitting bogus numbers.
+ * Tier 1 (strict, default): Hard violated/challenged/unverified premises quarantine dependent outputs.
+ * Tier 2 (counterfactual-override): Allows explicit what-if assumption override with non-empty rationale,
+ *   computes dependent outputs AND permanently tags them `counterfactual-unverified` with
+ *   `promotableAsFact: false` so counterfactual outputs cannot silently become adopted facts!
+ * Tier 3 (soft premise): Soft premises emit `valid-with-caveat` + explicit caveats without blocking.
  */
-export function evaluateMethodTemplate({ template, portBindings = {}, premiseAssessments = {}, computeFn = null }) {
+export function evaluateMethodTemplate({
+  template,
+  portBindings = {},
+  premiseAssessments = {},
+  mode = 'strict',
+  counterfactualOverrides = {},
+  computeFn = null
+}) {
   const missingPorts = [];
   for (const port of template.ports || []) {
     if (port.direction === 'input' && port.required !== false && !(port.id in portBindings)) {
@@ -273,33 +283,75 @@ export function evaluateMethodTemplate({ template, portBindings = {}, premiseAss
   const premiseResults = (template.requiredPremises || []).map(p => {
     const assessed = premiseAssessments[p.id];
     const status = assessed?.status || 'unverified';
+    const override = counterfactualOverrides?.[p.id];
+    const overridden = mode === 'counterfactual-override' &&
+      override?.assumeTrue === true &&
+      typeof override?.rationale === 'string' &&
+      override.rationale.trim().length > 0 &&
+      status !== 'satisfied';
     return {
       premiseId: p.id,
       statement: p.statement,
       severity: p.severity || 'hard',
       status,
       reason: assessed?.reason || '',
+      overridden,
+      overrideRationale: overridden ? override.rationale.trim() : null,
       dependentOutputs: p.dependentOutputs || []
     };
   });
 
   const quarantinedOutputs = new Set();
+  const counterfactualOutputs = new Map(); // outId -> overridden premise list
+  const caveatOutputs = new Map(); // outId -> caveats list
   const warnings = [];
   let hasHardViolation = false;
+  let hasCounterfactual = false;
 
   for (const pr of premiseResults) {
+    if (pr.status === 'satisfied') continue;
+
+    if (pr.overridden) {
+      hasCounterfactual = true;
+      warnings.push({
+        code: 'COUNTERFACTUAL_OVERRIDE_ACTIVE',
+        premiseId: pr.premiseId,
+        severity: pr.severity,
+        message: `Counterfactual override active for "${pr.premiseId}": ${pr.overrideRationale}`
+      });
+      for (const outId of pr.dependentOutputs) {
+        const list = counterfactualOutputs.get(outId) || [];
+        list.push({ premiseId: pr.premiseId, originalStatus: pr.status, rationale: pr.overrideRationale });
+        counterfactualOutputs.set(outId, list);
+      }
+      continue;
+    }
+
+    if (pr.severity === 'soft') {
+      warnings.push({
+        code: ErrorCodes.PREMISE_UNVERIFIED,
+        premiseId: pr.premiseId,
+        severity: 'soft',
+        message: `Soft premise ${pr.status}: ${pr.statement}${pr.reason ? ` (${pr.reason})` : ''}`
+      });
+      for (const outId of pr.dependentOutputs) {
+        const list = caveatOutputs.get(outId) || [];
+        list.push({ premiseId: pr.premiseId, status: pr.status, statement: pr.statement, reason: pr.reason });
+        caveatOutputs.set(outId, list);
+      }
+      continue;
+    }
+
     if (pr.status === 'violated') {
+      hasHardViolation = true;
       warnings.push({
         code: ErrorCodes.PREMISE_VIOLATED,
         premiseId: pr.premiseId,
         severity: pr.severity,
         message: `Premise violated: ${pr.statement}${pr.reason ? ` (${pr.reason})` : ''}`
       });
-      if (pr.severity === 'hard') {
-        hasHardViolation = true;
-        for (const outId of pr.dependentOutputs) quarantinedOutputs.add(outId);
-      }
-    } else if (pr.status === 'challenged' || pr.status === 'unverified') {
+      for (const outId of pr.dependentOutputs) quarantinedOutputs.add(outId);
+    } else {
       warnings.push({
         code: ErrorCodes.PREMISE_UNVERIFIED,
         premiseId: pr.premiseId,
@@ -317,32 +369,193 @@ export function evaluateMethodTemplate({ template, portBindings = {}, premiseAss
 
   const outputs = {};
   for (const port of (template.ports || []).filter(p => p.direction === 'output')) {
-    if (quarantinedOutputs.has(port.id)) {
-      outputs[port.id] = { status: 'quarantined', value: null, reason: 'Dependent required premise violated/unverified' };
-    } else if (missingPorts.length > 0) {
-      outputs[port.id] = { status: 'blocked-missing-port', value: null, missingPorts };
+    if (missingPorts.length > 0) {
+      outputs[port.id] = { status: 'blocked-missing-port', value: null, missingPorts, promotableAsFact: false };
+    } else if (quarantinedOutputs.has(port.id)) {
+      outputs[port.id] = {
+        status: 'quarantined',
+        value: null,
+        reason: 'Dependent required premise violated/unverified',
+        promotableAsFact: false
+      };
+    } else if (counterfactualOutputs.has(port.id)) {
+      outputs[port.id] = {
+        status: 'counterfactual-unverified',
+        value: port.id in rawOutputs ? rawOutputs[port.id] : null,
+        promotableAsFact: false,
+        overriddenPremises: counterfactualOutputs.get(port.id),
+        reason: 'Computed under explicit counterfactual assumption; cannot be promoted as factual adoption'
+      };
+    } else if (caveatOutputs.has(port.id)) {
+      outputs[port.id] = {
+        status: 'valid-with-caveat',
+        value: port.id in rawOutputs ? rawOutputs[port.id] : null,
+        promotableAsFact: true,
+        caveats: caveatOutputs.get(port.id)
+      };
     } else if (port.id in rawOutputs) {
-      outputs[port.id] = { status: 'valid', value: rawOutputs[port.id] };
+      outputs[port.id] = { status: 'valid', value: rawOutputs[port.id], promotableAsFact: true };
     } else {
-      outputs[port.id] = { status: 'ready', value: null };
+      outputs[port.id] = { status: 'ready', value: null, promotableAsFact: false };
     }
   }
 
   return {
     templateName: template.name,
+    evaluationMode: mode,
     status: missingPorts.length > 0
       ? 'missing-ports'
       : hasHardViolation
         ? 'partially-quarantined'
-        : premiseResults.some(p => p.status !== 'satisfied')
-          ? 'caution'
-          : 'valid',
+        : hasCounterfactual
+          ? 'counterfactual-exploration'
+          : premiseResults.some(p => p.status !== 'satisfied')
+            ? 'caution'
+            : 'valid',
+    promotableAsFact: missingPorts.length === 0 && !hasHardViolation && !hasCounterfactual,
     missingPorts,
     premiseResults,
     quarantinedOutputs: [...quarantinedOutputs],
+    counterfactualOutputs: [...counterfactualOutputs.keys()],
     warnings,
     outputs,
     failureBounds: template.failureBounds || []
+  };
+}
+
+/**
+ * Constraint #3 — Block promoting counterfactual-override results directly as adopted factual claims.
+ */
+export function assertPromotableResult(evalResult) {
+  if (!evalResult) return true;
+  const hasCounterfactualOutput = Object.values(evalResult.outputs || {}).some(o => o?.status === 'counterfactual-unverified');
+  if (evalResult.promotableAsFact === false || evalResult.evaluationMode === 'counterfactual-override' || hasCounterfactualOutput) {
+    throw new SemanticGuardError(
+      ErrorCodes.COUNTERFACTUAL_PROMOTION_BLOCKED,
+      'Counterfactual or unverified method-template outputs cannot be promoted as adopted factual claims.',
+      { status: evalResult.status, counterfactualOutputs: evalResult.counterfactualOutputs || [] }
+    );
+  }
+  return true;
+}
+
+/**
+ * M1 Live Anchor-Bound Model Engine
+ * Resolves live dataset anchors, enforces 5D BoundaryContract isolation (attention/causal
+ * items NEVER leak into accounting calculations), enforces strict AnchorEquivalence guards,
+ * and runs the declarative operator pipeline.
+ */
+export function evaluateLiveBoundModel({ spec, resolveBinding, boundaryContract = null, operatorRegistry = null }) {
+  const ops = operatorRegistry || createDefaultOperatorRegistry();
+  const excludedAccounting = new Set(boundaryContract?.accounting?.excludedPresenceIds || []);
+  const bound = {};
+  const boundVersions = [];
+  const provenanceAnchors = [];
+
+  for (const b of spec.bindings || []) {
+    const pid = b.anchor?.presenceId;
+    if (b.role === 'accounting-input' && excludedAccounting.has(pid)) {
+      throw new SemanticGuardError(
+        ErrorCodes.UNIT_MISMATCH,
+        `Presence "${pid}" is explicitly excluded from the accounting boundary and cannot enter "${b.alias}".`,
+        { alias: b.alias, presenceId: pid, role: b.role }
+      );
+    }
+    const resolved = resolveBinding(b);
+    if (!resolved || !resolved.ok) {
+      throw new SemanticGuardError(
+        ErrorCodes.ANCHOR_NOT_FOUND,
+        `Failed to resolve binding "${b.alias}" (${pid})`,
+        { alias: b.alias, anchor: b.anchor }
+      );
+    }
+    bound[b.alias] = resolved.value;
+    boundVersions.push({
+      alias: b.alias,
+      presenceId: pid,
+      versionId: resolved.versionId,
+      role: b.role,
+      usedEquivalence: resolved.usedEquivalence || null
+    });
+    provenanceAnchors.push(b.anchor);
+  }
+
+  let current = null;
+  const steps = [];
+  for (const step of spec.pipeline || []) {
+    const opName = step.op;
+    const args = { ...(step.args || {}) };
+    // Substitute alias references ($alias) with bound datasets/values
+    for (const [k, v] of Object.entries(args)) {
+      if (typeof v === 'string' && v.startsWith('$') && v.slice(1) in bound) {
+        args[k] = bound[v.slice(1)];
+      } else if (Array.isArray(v)) {
+        args[k] = v.map(x => (typeof x === 'string' && x.startsWith('$') && x.slice(1) in bound) ? bound[x.slice(1)] : x);
+      }
+      if (v === '$prev') args[k] = current;
+    }
+    current = ops.execute(opName, args);
+    steps.push({ op: opName, status: 'ok' });
+  }
+
+  return {
+    ok: true,
+    modelName: spec.name,
+    result: current,
+    steps,
+    boundVersions,
+    boundaryApplied: boundaryContract || null,
+    provenanceAnchors
+  };
+}
+
+/**
+ * M1 Competing Mechanism Comparator
+ * Evaluates 2+ mechanisms in a competingGroup side-by-side against explicit observations
+ * and falsificationCriteria[].
+ */
+export function compareCompetingMechanisms({ competingGroup, mechanisms = [], observations = {} }) {
+  const obsKeys = Object.keys(observations || {});
+  const evaluated = mechanisms.map(m => {
+    const rep = m.representation || m;
+    const criteria = rep.falsificationCriteria || [];
+    const falsifiedBy = [];
+    const matchedCriteria = [];
+    for (const crit of criteria) {
+      const key = typeof crit === 'string' ? crit : crit.id;
+      const obsVal = observations?.[key];
+      if (obsVal === true || obsVal === 'triggered' || obsVal === 'observed') {
+        falsifiedBy.push(crit);
+      } else if (obsVal === false || obsVal === 'ruled-out') {
+        matchedCriteria.push(crit);
+      }
+    }
+    const status = falsifiedBy.length > 0
+      ? 'falsified'
+      : matchedCriteria.length > 0
+        ? 'consistent'
+        : 'challenged';
+    return {
+      id: m.id || rep.id || rep.summary?.slice(0, 24),
+      title: m.title || rep.summary || m.id,
+      status,
+      falsifiedBy,
+      matchedCriteria,
+      feedbackLoops: rep.feedbackLoops || [],
+      constraints: rep.constraints || []
+    };
+  });
+
+  const allCriteria = [...new Set(mechanisms.flatMap(m => (m.representation || m).falsificationCriteria || []))];
+  const discriminativeChecks = allCriteria.filter(c => !obsKeys.includes(c));
+
+  return {
+    competingGroup,
+    mechanismCount: evaluated.length,
+    mechanisms: evaluated,
+    consistentIds: evaluated.filter(e => e.status === 'consistent').map(e => e.id),
+    falsifiedIds: evaluated.filter(e => e.status === 'falsified').map(e => e.id),
+    discriminativeChecks
   };
 }
 
