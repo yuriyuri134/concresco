@@ -12,6 +12,12 @@
     "test": "node --test tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs tests/hardening.test.mjs development/development.test.mjs development/labs.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage tests/space-chat.test.mjs tests/data-table.test.mjs tests/models.test.mjs tests/workspace.test.mjs tests/security-dirty-dozen.test.mjs tests/git.test.mjs tests/hardening.test.mjs development/development.test.mjs development/labs.test.mjs",
     "test:browser": "node --test tests/browser.test.mjs",
+    "test:v4": "node --test packages/core/tests/*.test.mjs packages/store/tests/*.test.mjs packages/runtime/tests/*.test.mjs",
+    "test:v4:browser": "node --test packages/web/tests/v4-browser.test.mjs",
+    "migrate:v4": "node packages/store/migrate-v3.mjs",
+    "reconcile:v4": "node packages/store/reconcile.mjs",
+    "bench:v4": "node packages/store/benchmark.mjs",
+    "preview:v4": "node packages/runtime/preview-server.mjs",
     "start": "node runtime/server.js",
     "workspace": "node runtime/cli.js",
     "mcp": "node runtime/mcp.js"

@@ -1,0 +1,109 @@
+{
+  "fixtureId": "physical-process",
+  "domain": "clinic-queue-physical-process",
+  "description": "Fixture C — Non-economic physical process (Outpatient Clinic Triage Queue): captures an unnamed anomaly signal first, then imports Fixture A's method-template via ports[] and automatically flags violated economic premises while keeping physical conservation intact.",
+  "scope": {
+    "id": "fx-scope-physical-clinic",
+    "name": "急诊分诊排队过程（跨领域验证固件 C）",
+    "description": "非经济物理/流程对象：验证无名信号先捕获后归因，以及从美国经济抽离的方法模板跨界迁入后的前提门控拦阻。",
+    "defaultView": "transfer",
+    "createdAt": "2026-12-22T00:00:00.000Z",
+    "pointers": [
+      { "presenceId": "fx-phy-signal-unnamed", "versionId": "fx-phy-sig-v1" },
+      { "presenceId": "fx-phy-queue-data", "versionId": "fx-phy-queue-v1" }
+    ]
+  },
+  "presences": [
+    {
+      "id": "fx-phy-signal-unnamed",
+      "maturity": "spark",
+      "versions": [
+        {
+          "id": "fx-phy-sig-v1",
+          "parent": null,
+          "title": "",
+          "body": "周二晚上 19:30 到 21:00 候诊区突然多出约 14 位患者，分诊台护士说不是来了大车祸，像是前面某个环节卡住了。",
+          "author": "observer",
+          "at": "2026-12-22T12:00:00.000Z",
+          "representationType": "document",
+          "changeKind": "initial"
+        }
+      ]
+    },
+    {
+      "id": "fx-phy-queue-data",
+      "maturity": "structured",
+      "versions": [
+        {
+          "id": "fx-phy-queue-v1",
+          "parent": null,
+          "title": "分诊台小时到达与接诊流量表",
+          "body": "物理人数流量（人/小时），刚性公益分诊价格不随排队长度浮动。",
+          "author": "observer",
+          "at": "2026-12-22T13:00:00.000Z",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "hour",
+            "columns": [
+              { "name": "hour", "type": "text", "role": "key" },
+              { "name": "arrivals_per_hr", "type": "number", "unit": "人/小时", "role": "measure" },
+              { "name": "capacity_per_hr", "type": "number", "unit": "人/小时", "role": "measure" }
+            ],
+            "rows": [
+              { "hour": "18:00", "arrivals_per_hr": 18, "capacity_per_hr": 20 },
+              { "hour": "19:00", "arrivals_per_hr": 27, "capacity_per_hr": 20 },
+              { "hour": "20:00", "arrivals_per_hr": 25, "capacity_per_hr": 18 }
+            ],
+            "unit": "人/小时",
+            "stockFlow": "flow",
+            "priceBasis": "not-applicable",
+            "nonAdditive": false,
+            "caliberNote": "医院分诊台实测人数流量"
+          }
+        }
+      ]
+    }
+  ],
+  "transferMapping": {
+    "sourceFixture": "us-economy",
+    "templatePresenceId": "fx-method-bottleneck-balance",
+    "portBindings": {
+      "inflow": 27,
+      "capacity": 20,
+      "initial_backlog": 4
+    },
+    "premiseAssessments": {
+      "flow-conservation": {
+        "status": "satisfied",
+        "reason": "到达与接诊均为「人/小时」同单位同时间尺度流量"
+      },
+      "price-clearing": {
+        "status": "violated",
+        "reason": "急诊挂号费固定且按危重程度刚性分诊，不存在价格自动出清机制"
+      }
+    },
+    "expected": {
+      "status": "partially-quarantined",
+      "net_backlog_delta": 7,
+      "quarantinedOutputs": ["price_clearing_signal"]
+    }
+  },
+  "participations": [
+    {
+      "id": "fx-phy-p-obs",
+      "participants": [
+        { "anchor": { "presenceId": "fx-phy-signal-unnamed", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "anomaly-signal" },
+        { "anchor": { "presenceId": "fx-phy-queue-data", "versionRef": { "mode": "exact", "versionId": "fx-phy-queue-v1" }, "locator": { "kind": "table:row", "rowKey": "19:00" } }, "role": "evidence-row" }
+      ],
+      "from": "fx-phy-signal-unnamed",
+      "to": "fx-phy-queue-data",
+      "relationType": "correlates-with-anomaly",
+      "lensId": "transfer",
+      "polarity": "asserted",
+      "participationMode": "live-claim"
+    }
+  ],
+  "identityAssertions": [],
+  "surfacingItems": []
+}

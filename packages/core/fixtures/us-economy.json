@@ -1,0 +1,502 @@
+{
+  "fixtureId": "us-economy",
+  "domain": "macroeconomics",
+  "description": "Fixture A — US Economy: cross-table join + CPI deflate, 5D boundary separating attention/causal from GDP accounting, 4-tier participationMode impact, competing mechanisms, promoted margin observation, and exported method-template.",
+  "scope": {
+    "id": "fx-scope-us-economy",
+    "name": "美国经济（跨领域验证固件 A）",
+    "description": "验证跨表平减、五维边界不污染统计加总、四档影响分化、竞争机制组与通用方法模板导出。",
+    "defaultView": "flow",
+    "createdAt": "2026-12-20T00:00:00.000Z",
+    "pointers": [
+      { "presenceId": "fx-us-va-table", "versionId": "fx-us-va-v2" },
+      { "presenceId": "fx-us-cpi-table", "versionId": "fx-us-cpi-v1" },
+      { "presenceId": "fx-us-debt-stock", "versionId": "fx-us-debt-v1" },
+      { "presenceId": "fx-us-energy-imports", "versionId": "fx-us-energy-v1" },
+      { "presenceId": "fx-us-share-nonadd", "versionId": "fx-us-share-v1" },
+      { "presenceId": "fx-us-mech-demand", "versionId": "fx-us-mech-demand-v1" },
+      { "presenceId": "fx-us-mech-credit", "versionId": "fx-us-mech-credit-v1" },
+      { "presenceId": "fx-us-obs-margin", "versionId": "fx-us-obs-margin-v1" },
+      { "presenceId": "fx-method-bottleneck-balance", "versionId": "fx-method-bb-v1" }
+    ]
+  },
+  "presences": [
+    {
+      "id": "fx-us-va-table",
+      "maturity": "structured",
+      "versions": [
+        {
+          "id": "fx-us-va-v1",
+          "parent": null,
+          "title": "行业年度增加值（名义，2023–2025）",
+          "body": "合成演示固件：行业年度增加值流量表（十亿美元，名义值）。",
+          "author": "fixture-author",
+          "at": "2026-12-01T00:00:00.000Z",
+          "validTime": "2023..2025",
+          "releaseVintage": "2026-06-11",
+          "changeKind": "initial",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "year",
+            "columns": [
+              { "name": "year", "type": "text", "role": "key" },
+              { "name": "manufacturing_va", "type": "number", "unit": "十亿美元", "role": "measure" },
+              { "name": "services_va", "type": "number", "unit": "十亿美元", "role": "measure" }
+            ],
+            "rows": [
+              { "year": "2023", "manufacturing_va": 2800, "services_va": 19200 },
+              { "year": "2024", "manufacturing_va": 2910, "services_va": 20300 },
+              { "year": "2025", "manufacturing_va": 3020, "services_va": 21450 }
+            ],
+            "unit": "十亿美元",
+            "stockFlow": "flow",
+            "priceBasis": "nominal",
+            "nonAdditive": false,
+            "caliberNote": "BEA 口径年度增加值（初始说明）",
+            "validPeriod": "2023..2025",
+            "releaseVintage": "2026-06-11"
+          }
+        },
+        {
+          "id": "fx-us-va-v2",
+          "parent": "fx-us-va-v1",
+          "title": "行业年度增加值（名义，2023–2025 · 仅修订口径说明）",
+          "body": "仅补充口径说明：明确包含软件资本化调整；全部数值行未改变。",
+          "author": "fixture-author",
+          "at": "2026-12-20T00:00:00.000Z",
+          "validTime": "2023..2025",
+          "releaseVintage": "2026-12-10",
+          "changeKind": "caliber-prose-only-change",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "year",
+            "columns": [
+              { "name": "year", "type": "text", "role": "key" },
+              { "name": "manufacturing_va", "type": "number", "unit": "十亿美元", "role": "measure" },
+              { "name": "services_va", "type": "number", "unit": "十亿美元", "role": "measure" }
+            ],
+            "rows": [
+              { "year": "2025", "manufacturing_va": 3020, "services_va": 21450 },
+              { "year": "2023", "manufacturing_va": 2800, "services_va": 19200 },
+              { "year": "2024", "manufacturing_va": 2910, "services_va": 20300 }
+            ],
+            "unit": "十亿美元",
+            "stockFlow": "flow",
+            "priceBasis": "nominal",
+            "nonAdditive": false,
+            "caliberNote": "BEA 口径年度增加值（补充说明：含软件与 R&D 资本化）",
+            "validPeriod": "2023..2025",
+            "releaseVintage": "2026-12-10"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-cpi-table",
+      "maturity": "structured",
+      "versions": [
+        {
+          "id": "fx-us-cpi-v1",
+          "parent": null,
+          "title": "价格平减指数（2023=100）",
+          "body": "用于将名义增加值平减为实际值。",
+          "author": "fixture-author",
+          "at": "2026-12-01T00:00:00.000Z",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "year",
+            "columns": [
+              { "name": "year", "type": "text", "role": "key" },
+              { "name": "cpi", "type": "number", "unit": "index(2023=100)", "role": "measure" }
+            ],
+            "rows": [
+              { "year": "2023", "cpi": 100.0 },
+              { "year": "2024", "cpi": 103.2 },
+              { "year": "2025", "cpi": 106.0 }
+            ],
+            "unit": "index",
+            "stockFlow": "index",
+            "priceBasis": "not-applicable",
+            "nonAdditive": true,
+            "caliberNote": "价格指数不可直接相加"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-debt-stock",
+      "maturity": "structured",
+      "versions": [
+        {
+          "id": "fx-us-debt-v1",
+          "parent": null,
+          "title": "非金融企业债务存量（年末余额）",
+          "body": "存量指标，严禁与年度流量增加值直接加减。",
+          "author": "fixture-author",
+          "at": "2026-12-10T00:00:00.000Z",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "year",
+            "columns": [
+              { "name": "year", "type": "text", "role": "key" },
+              { "name": "debt_stock", "type": "number", "unit": "十亿美元", "role": "measure" }
+            ],
+            "rows": [
+              { "year": "2023", "debt_stock": 21200 },
+              { "year": "2024", "debt_stock": 22500 },
+              { "year": "2025", "debt_stock": 23900 }
+            ],
+            "unit": "十亿美元",
+            "stockFlow": "stock",
+            "priceBasis": "nominal",
+            "nonAdditive": true,
+            "caliberNote": "Z.1 年末债务存量，跨年不可加总"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-energy-imports",
+      "maturity": "grounded",
+      "versions": [
+        {
+          "id": "fx-us-energy-v1",
+          "parent": null,
+          "title": "跨境能源与进口投入（纳入关注/因果边界，排除出国内增加值统计边界）",
+          "body": "演示五维边界：把外部能源供给纳入关注与因果分析，不会自动将其计入国内 GDP 统计加总。",
+          "author": "fixture-author",
+          "at": "2026-12-12T00:00:00.000Z",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "year",
+            "columns": [
+              { "name": "year", "type": "text", "role": "key" },
+              { "name": "imported_energy_va", "type": "number", "unit": "十亿美元", "role": "measure" }
+            ],
+            "rows": [
+              { "year": "2025", "imported_energy_va": 420 }
+            ],
+            "unit": "十亿美元",
+            "stockFlow": "flow",
+            "priceBasis": "nominal",
+            "nonAdditive": false,
+            "caliberNote": "外部进口增加值，属国外部门"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-share-nonadd",
+      "maturity": "grounded",
+      "versions": [
+        {
+          "id": "fx-us-share-v1",
+          "parent": null,
+          "title": "各州电费占比（不同分母 · 不可加）",
+          "body": "演示反例：不同分母的比率/占比表不可直接求和。",
+          "author": "fixture-author",
+          "at": "2026-12-15T00:00:00.000Z",
+          "representationType": "dataset",
+          "representation": {
+            "type": "dataset",
+            "keyColumn": "state",
+            "columns": [
+              { "name": "state", "type": "text", "role": "key" },
+              { "name": "share_pct", "type": "number", "unit": "%", "role": "measure", "denominator": "state_income" }
+            ],
+            "rows": [
+              { "state": "TX", "share_pct": 2.4 },
+              { "state": "CA", "share_pct": 3.1 }
+            ],
+            "unit": "%",
+            "stockFlow": "ratio",
+            "priceBasis": "not-applicable",
+            "denominator": "state_income",
+            "nonAdditive": true,
+            "caliberNote": "州级占比，分母各州不同，不可直接求和"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-mech-demand",
+      "maturity": "operational",
+      "versions": [
+        {
+          "id": "fx-us-mech-demand-v1",
+          "parent": null,
+          "title": "竞争机制 1 · 实际需求拉动产能扩张",
+          "body": "当终端订单增长超过可用产能，企业通过提价或扩产响应；受资本与建设时滞约束。",
+          "author": "fixture-author",
+          "at": "2026-12-18T00:00:00.000Z",
+          "representationType": "mechanism",
+          "representation": {
+            "type": "mechanism",
+            "summary": "订单压力 -> 产能利用率上升 -> 扩产投资 -> 滞后供给释放",
+            "states": [
+              { "id": "orders", "label": "终端订单", "unit": "指数" },
+              { "id": "capacity", "label": "可用产能", "unit": "指数" }
+            ],
+            "activities": [
+              { "id": "invest", "label": "扩产投资", "from": "orders", "to": "capacity", "delay": "4-6 quarters" }
+            ],
+            "feedbackLoops": [
+              { "id": "cap-bal", "polarity": "balancing", "label": "产能补齐缓解瓶颈", "nodes": ["orders", "capacity"] }
+            ],
+            "constraints": ["融资条件与建设许可"],
+            "competingGroup": "us-capex-cycle-2025",
+            "falsificationCriteria": ["高利用率连续 4 季度但实际资本开支下降"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-mech-credit",
+      "maturity": "operational",
+      "versions": [
+        {
+          "id": "fx-us-mech-credit-v1",
+          "parent": null,
+          "title": "竞争机制 2 · 信贷周期驱动估值与再融资",
+          "body": "利率利差收紧直接压缩高杠杆企业的扩产意愿，即使订单需求仍强也可能转为去杠杆。",
+          "author": "fixture-author",
+          "at": "2026-12-18T00:00:00.000Z",
+          "representationType": "mechanism",
+          "representation": {
+            "type": "mechanism",
+            "summary": "利差扩大 -> 再融资成本上升 -> 自由现金流挤占 -> 延迟扩产",
+            "states": [
+              { "id": "spread", "label": "信用利差", "unit": "bps" },
+              { "id": "cashflow", "label": "自由现金流", "unit": "十亿美元" }
+            ],
+            "activities": [
+              { "id": "refi", "label": "再融资挤出", "from": "spread", "to": "cashflow", "delay": "1-2 quarters" }
+            ],
+            "feedbackLoops": [
+              { "id": "fin-reinforce", "polarity": "reinforcing", "label": "利差上升强化去杠杆", "nodes": ["spread", "cashflow"] }
+            ],
+            "constraints": ["债务到期墙"],
+            "competingGroup": "us-capex-cycle-2025",
+            "falsificationCriteria": ["高利差期间净借入与资本开支同步扩张"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fx-us-obs-margin",
+      "maturity": "observation",
+      "originAnchor": {
+        "presenceId": "fx-us-va-table",
+        "versionRef": { "mode": "exact", "versionId": "fx-us-va-v2" },
+        "locator": { "kind": "table:cell", "rowKey": "2025", "col": "manufacturing_va" }
+      },
+      "versions": [
+        {
+          "id": "fx-us-obs-margin-v1",
+          "parent": null,
+          "title": "",
+          "body": "随手留痕：2025 年制造业增加值名义看似增长，平减后到底涨了多少？是否被软件资本化口径抬高？",
+          "author": "local-researcher",
+          "at": "2026-12-21T00:00:00.000Z",
+          "representationType": "document",
+          "changeKind": "promotion"
+        }
+      ]
+    },
+    {
+      "id": "fx-us-study-hist",
+      "maturity": "grounded",
+      "versions": [
+        { "id": "fx-us-study-hist-v1", "parent": null, "title": "2026-06 历史快照简报", "body": "固定复现 2026-06 批次结果", "author": "analyst", "at": "2026-06-15T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-us-study-live",
+      "maturity": "grounded",
+      "versions": [
+        { "id": "fx-us-study-live-v1", "parent": null, "title": "现行产业政策判断", "body": "依赖当前 BEA 口径解释制造业表现", "author": "analyst", "at": "2026-12-10T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-us-study-acct",
+      "maturity": "operational",
+      "versions": [
+        { "id": "fx-us-study-acct-v1", "parent": null, "title": "GDP 核算加总模型", "body": "直接读取制造业+服务业流量做国内增加值加总", "author": "analyst", "at": "2026-12-10T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-us-study-ctx",
+      "maturity": "observation",
+      "versions": [
+        { "id": "fx-us-study-ctx-v1", "parent": null, "title": "背景阅读备注", "body": "顺带提及行业规模作为背景", "author": "analyst", "at": "2026-12-10T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-us-study-unknown",
+      "maturity": "observation",
+      "versions": [
+        { "id": "fx-us-study-unknown-v1", "parent": null, "title": "未声明参与语义的旧引用", "body": "未标明 participationMode 的历史连接", "author": "legacy", "at": "2026-05-01T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-method-bottleneck-balance",
+      "maturity": "method",
+      "versions": [
+        {
+          "id": "fx-method-bb-v1",
+          "parent": null,
+          "title": "通用方法模板 · 流量平衡与瓶颈出清",
+          "body": "从美国经济产能/订单分析中抽离，声明输入端口、成立前提与失效边界，供跨领域迁移检验。",
+          "author": "fixture-author",
+          "at": "2026-12-22T00:00:00.000Z",
+          "representationType": "method-template",
+          "representation": {
+            "type": "method-template",
+            "name": "流量平衡与瓶颈出清",
+            "summary": "用流入速率、最大通过能力与价格/队列调整机制估计稳态积压与出清周期。",
+            "originContext": "fx-scope-us-economy",
+            "ports": [
+              { "id": "inflow", "label": "单位时间流入量", "direction": "input", "expectedType": "number", "stockFlowHint": "flow", "required": true },
+              { "id": "capacity", "label": "单位时间最大通过能力", "direction": "input", "expectedType": "number", "stockFlowHint": "flow", "required": true },
+              { "id": "initial_backlog", "label": "期初积压存量", "direction": "input", "expectedType": "number", "stockFlowHint": "stock", "required": false },
+              { "id": "net_backlog_delta", "label": "单期净积压变化（守恒量）", "direction": "output", "expectedType": "number" },
+              { "id": "price_clearing_signal", "label": "价格出清调整幅度", "direction": "output", "expectedType": "number" }
+            ],
+            "requiredPremises": [
+              {
+                "id": "flow-conservation",
+                "statement": "流入量与通过能力为同时间尺度、同单位的可比流量",
+                "severity": "hard",
+                "failureImpact": "净积压变化失去物理/核算意义",
+                "dependentOutputs": ["net_backlog_delta"]
+              },
+              {
+                "id": "price-clearing",
+                "statement": "供给短缺时通过灵活价格机制调节流入需求（市场出清）",
+                "severity": "hard",
+                "failureImpact": "固定价格/刚性分诊场景下价格出清预测失效，必须隔离",
+                "dependentOutputs": ["price_clearing_signal"]
+              }
+            ],
+            "failureBounds": [
+              "不可在非市场定价或刚性排队分诊场景直接启用 price_clearing_signal",
+              "严禁将存量余额直接填进 inflow 端口"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "participations": [
+    {
+      "id": "fx-p-hist",
+      "participants": [
+        { "anchor": { "presenceId": "fx-us-va-table", "versionRef": { "mode": "exact", "versionId": "fx-us-va-v1" }, "locator": { "kind": "whole" } }, "role": "source" },
+        { "anchor": { "presenceId": "fx-us-study-hist", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "consumer" }
+      ],
+      "from": "fx-us-va-table",
+      "to": "fx-us-study-hist",
+      "relationType": "snapshots",
+      "lensId": "bitemporal",
+      "polarity": "asserted",
+      "participationMode": "historical-snapshot",
+      "dependency": true,
+      "dependencyDirection": "to-depends-on-from"
+    },
+    {
+      "id": "fx-p-live",
+      "participants": [
+        { "anchor": { "presenceId": "fx-us-va-table", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "source" },
+        { "anchor": { "presenceId": "fx-us-study-live", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "consumer" }
+      ],
+      "from": "fx-us-va-table",
+      "to": "fx-us-study-live",
+      "relationType": "supports",
+      "lensId": "read",
+      "polarity": "asserted",
+      "participationMode": "live-claim",
+      "dependency": true,
+      "dependencyDirection": "to-depends-on-from"
+    },
+    {
+      "id": "fx-p-acct",
+      "participants": [
+        { "anchor": { "presenceId": "fx-us-va-table", "versionRef": { "mode": "head" }, "locator": { "kind": "table:row", "rowKey": "2025" } }, "role": "input" },
+        { "anchor": { "presenceId": "fx-us-study-acct", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "model" }
+      ],
+      "from": "fx-us-va-table",
+      "to": "fx-us-study-acct",
+      "relationType": "aggregates",
+      "lensId": "data",
+      "polarity": "asserted",
+      "participationMode": "accounting-input",
+      "dependency": true,
+      "dependencyDirection": "to-depends-on-from"
+    },
+    {
+      "id": "fx-p-ctx",
+      "participants": [
+        { "anchor": { "presenceId": "fx-us-va-table", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "context" },
+        { "anchor": { "presenceId": "fx-us-study-ctx", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "note" }
+      ],
+      "from": "fx-us-va-table",
+      "to": "fx-us-study-ctx",
+      "relationType": "mentions",
+      "lensId": "read",
+      "polarity": "asserted",
+      "participationMode": "attentional-context",
+      "dependency": false,
+      "dependencyDirection": "to-depends-on-from"
+    },
+    {
+      "id": "fx-p-unknown",
+      "participants": [
+        { "anchor": { "presenceId": "fx-us-va-table", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "source" },
+        { "anchor": { "presenceId": "fx-us-study-unknown", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "target" }
+      ],
+      "from": "fx-us-va-table",
+      "to": "fx-us-study-unknown",
+      "relationType": "related",
+      "lensId": "default",
+      "polarity": "asserted",
+      "dependency": true,
+      "dependencyDirection": "to-depends-on-from"
+    },
+    {
+      "id": "fx-p-energy-excluded",
+      "participants": [
+        { "anchor": { "presenceId": "fx-us-energy-imports", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "external-factor" },
+        { "anchor": { "presenceId": "fx-us-study-acct", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "domestic-accounting" }
+      ],
+      "from": "fx-us-energy-imports",
+      "to": "fx-us-study-acct",
+      "relationType": "excluded-from-accounting",
+      "lensId": "data",
+      "polarity": "excluded",
+      "participationMode": "attentional-context",
+      "conditions": "纳入关注/因果边界，不计入国内增加值统计边界",
+      "dependency": false,
+      "dependencyDirection": "none"
+    }
+  ],
+  "boundaryContract": {
+    "attention": { "includedPresenceIds": ["fx-us-va-table", "fx-us-energy-imports"], "note": "关注国内产业与外部能源供应" },
+    "composition": { "includedPartIds": ["fx-us-va-table"], "excludedPartIds": ["fx-us-energy-imports"] },
+    "accounting": {
+      "includedPresenceIds": ["fx-us-va-table"],
+      "excludedPresenceIds": ["fx-us-energy-imports"],
+      "targetUnit": "十亿美元",
+      "stockFlowRule": "strict",
+      "blockNonAdditive": true
+    },
+    "causal": { "includedMechanismIds": ["fx-us-mech-demand", "fx-us-mech-credit"], "activeChannelIds": ["fx-us-energy-imports"], "assumptions": ["外部能源成本传导至国内制造业毛利"] },
+    "temporal": { "validPeriod": "2023..2025", "releaseVintage": "2026-12-10", "mode": "latest-adopted" }
+  },
+  "identityAssertions": [],
+  "surfacingItems": []
+}

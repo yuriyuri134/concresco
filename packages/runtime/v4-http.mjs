@@ -1,0 +1,178 @@
+/**
+ * Thin HTTP Adapter for Concresco v4 (/api/v4/*)
+ * 100% delegates to createV4Service().
+ */
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  let len = 0;
+  const chunks = [];
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    len += chunk.length;
+    if (len > maxBytes) {
+      const err = new Error('Request body too large');
+      err.status = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : {};
+}
+
+export function createV4HttpHandler(service) {
+  return async function handleV4Api(req, res, url) {
+    const path = url.pathname.slice('/api/v4'.length) || '/';
+    const qp = url.searchParams;
+
+    try {
+      if (req.method === 'GET') {
+        if (path === '/health') return sendJson(res, 200, await service.health());
+        if (path === '/scopes') return sendJson(res, 200, { scopes: service.listScopes() });
+        if (path.startsWith('/scopes/')) {
+          const id = decodeURIComponent(path.slice('/scopes/'.length));
+          const data = service.getScope(id);
+          if (!data) return sendJson(res, 404, { error: 'not_found', message: `Scope not found: ${id}` });
+          return sendJson(res, 200, data);
+        }
+        if (path === '/search') {
+          const statesParam = qp.get('states');
+          return sendJson(res, 200, service.search({
+            q: qp.get('q') ?? '',
+            scopeId: qp.get('scope') || null,
+            states: statesParam ? statesParam.split(',').filter(Boolean) : null,
+            includeCells: qp.get('cells') !== '0',
+            limit: qp.get('limit'),
+            offset: qp.get('offset')
+          }));
+        }
+        if (path === '/presences') {
+          return sendJson(res, 200, service.listPresences({
+            scopeId: qp.get('scope') || null,
+            representation: qp.get('representation') || null,
+            legacyKind: qp.get('kind') || null,
+            limit: qp.get('limit'),
+            offset: qp.get('offset')
+          }));
+        }
+        if (path.startsWith('/presences/')) {
+          const rest = path.slice('/presences/'.length);
+          const parts = rest.split('/');
+          const id = decodeURIComponent(parts[0]);
+          const sub = parts[1] || '';
+
+          if (!sub) {
+            const p = service.getPresence(id, {
+              scopeId: qp.get('scope') || null,
+              versionId: qp.get('version') || null,
+              rowLimit: qp.get('rowLimit'),
+              rowOffset: qp.get('rowOffset')
+            });
+            if (!p) return sendJson(res, 404, { error: 'not_found', message: `Presence not found: ${id}` });
+            return sendJson(res, 200, p);
+          }
+          if (sub === 'rows') {
+            const versionId = qp.get('version');
+            const detail = versionId ? null : service.getPresence(id, { scopeId: qp.get('scope') || null, rowLimit: 1 });
+            const resolvedVer = versionId || detail?.activeVersion?.id;
+            if (!resolvedVer) return sendJson(res, 404, { error: 'not_found', message: `Version not found for ${id}` });
+            const rows = await service.queryRows(id, resolvedVer, {
+              rowKey: qp.get('rowKey'),
+              filterText: qp.get('filter'),
+              offset: qp.get('offset'),
+              limit: qp.get('limit')
+            });
+            if (!rows) return sendJson(res, 404, { error: 'not_found', message: `Dataset rows not found for ${id}@${resolvedVer}` });
+            return sendJson(res, 200, rows);
+          }
+          if (sub === 'graph') {
+            return sendJson(res, 200, service.getGraph(id, {
+              depth: qp.get('depth'),
+              maxNodes: qp.get('maxNodes'),
+              lensId: qp.get('lens') || null
+            }));
+          }
+          if (sub === 'impact') {
+            return sendJson(res, 200, service.getImpact(id, {
+              changeType: qp.get('changeType') || 'numeric-data-change'
+            }));
+          }
+          if (sub === 'lineage') {
+            return sendJson(res, 200, service.getLineage(id));
+          }
+        }
+        if (path === '/surfacing') {
+          return sendJson(res, 200, service.getSurfacing({
+            scopeId: qp.get('scope') || null,
+            focusPresenceId: qp.get('focus') || null
+          }));
+        }
+        if (path === '/proposals') {
+          return sendJson(res, 200, {
+            proposals: service.getProposals({
+              scopeId: qp.get('scope') || null,
+              status: qp.get('status') || null,
+              limit: qp.get('limit')
+            })
+          });
+        }
+        if (path === '/bitemporal') {
+          return sendJson(res, 200, {
+            items: service.queryBitemporal({
+              scopeId: qp.get('scope') || null,
+              validAt: qp.get('validAt') || null,
+              releaseVintage: qp.get('releaseVintage') || null,
+              limit: qp.get('limit'),
+              offset: qp.get('offset')
+            })
+          });
+        }
+        if (path === '/fixtures') {
+          return sendJson(res, 200, { fixtures: service.listFixtures() });
+        }
+        if (path.startsWith('/fixtures/')) {
+          const name = decodeURIComponent(path.slice('/fixtures/'.length));
+          const fx = service.getFixture(name);
+          if (!fx) return sendJson(res, 404, { error: 'not_found', message: `Fixture not found: ${name}` });
+          return sendJson(res, 200, fx);
+        }
+        if (path === '/route-map') {
+          return sendJson(res, 200, service.mapLegacyRoute(qp.get('raw') || ''));
+        }
+        if (path === '/contexts') {
+          return sendJson(res, 200, { contexts: service.listWorkingContexts(qp.get('scope') || null) });
+        }
+        if (path.startsWith('/contexts/')) {
+          const id = decodeURIComponent(path.slice('/contexts/'.length));
+          const ctx = service.getWorkingContext(id);
+          if (!ctx) return sendJson(res, 404, { error: 'not_found', message: `Context not found: ${id}` });
+          return sendJson(res, 200, ctx);
+        }
+      }
+
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (path === '/sandbox/evaluate') {
+          return sendJson(res, 200, service.evaluateSandbox(body));
+        }
+        if (path === '/contexts') {
+          const saved = await service.saveWorkingContext(body);
+          return sendJson(res, 201, saved);
+        }
+        if (path === '/sandbox/capture') {
+          const captured = await service.capturePresence(body);
+          return sendJson(res, 201, captured);
+        }
+      }
+
+      return sendJson(res, 404, { error: 'not_found', message: `Unknown v4 endpoint: ${req.method} ${url.pathname}` });
+    } catch (err) {
+      const status = err?.status || 500;
+      return sendJson(res, status, { error: err?.code || 'internal_error', message: err?.message || 'Unexpected v4 error' });
+    }
+  };
+}

@@ -1,0 +1,164 @@
+{
+  "fixtureId": "concresco-self",
+  "domain": "software-architecture",
+  "description": "Fixture B — Concresco Self: 1->3 module split, merge-then-resplit identity continuity, competing architecture proposals, and Correction-First surfacing ledger.",
+  "scope": {
+    "id": "fx-scope-concresco-self",
+    "name": "Concresco 自身（跨领域验证固件 B）",
+    "description": "验证模块拆合身份连续性、竞争性架构提案共存与纠正优先浮现。",
+    "defaultView": "competing",
+    "createdAt": "2026-12-20T00:00:00.000Z",
+    "pointers": [
+      { "presenceId": "fx-cc-monolith", "versionId": "fx-cc-monolith-v1" },
+      { "presenceId": "fx-cc-core", "versionId": "fx-cc-core-v1" },
+      { "presenceId": "fx-cc-store", "versionId": "fx-cc-store-v1" },
+      { "presenceId": "fx-cc-runtime", "versionId": "fx-cc-runtime-v1" }
+    ]
+  },
+  "presences": [
+    {
+      "id": "fx-cc-monolith",
+      "maturity": "structured",
+      "versions": [
+        { "id": "fx-cc-monolith-v1", "parent": null, "title": "旧版单体运行时（runtime/ + src/）", "body": "早期单体模块，后续拆分为 core / store / runtime 三层。", "author": "architect", "at": "2026-11-01T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-cc-core",
+      "maturity": "operational",
+      "versions": [
+        { "id": "fx-cc-core-v1", "parent": null, "title": "packages/core（纯领域内核）", "body": "零 IO / UI 依赖的五原语校验与真相投影层。", "author": "architect", "at": "2026-12-25T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-cc-store",
+      "maturity": "operational",
+      "versions": [
+        { "id": "fx-cc-store-v1", "parent": null, "title": "packages/store（CAS + SQLite/FTS5）", "body": "权威不可变日志 + 可重建持久化索引。", "author": "architect", "at": "2026-12-25T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-cc-runtime",
+      "maturity": "operational",
+      "versions": [
+        { "id": "fx-cc-runtime-v1", "parent": null, "title": "packages/runtime（统一三端薄适配）", "body": "HTTP / MCP / Space Agent 共用同一 V4Service。", "author": "architect", "at": "2026-12-25T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-cc-merged-engine",
+      "maturity": "structured",
+      "versions": [
+        { "id": "fx-cc-merged-v1", "parent": null, "title": "临时合并态：core+store 计算存储引擎", "body": "演示合并后再拆分时仍完整保留全部祖先与子代身份链。", "author": "architect", "at": "2026-12-26T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-cc-query-layer",
+      "maturity": "structured",
+      "versions": [
+        { "id": "fx-cc-query-v1", "parent": null, "title": "再拆分模块：独立查询引擎", "body": "从合并态再次拆出的独立模块。", "author": "architect", "at": "2026-12-27T00:00:00.000Z", "representationType": "document" }
+      ]
+    },
+    {
+      "id": "fx-cc-correction-drift",
+      "maturity": "grounded",
+      "versions": [
+        { "id": "fx-cc-corr-v1", "parent": null, "title": "纠正：MCP 与浏览器曾返回不同采用版本", "body": "旧检索在未声明采用态时把历史版本与候选分支混排返回，必须改为三端同源索引投影。", "author": "red-team", "at": "2026-12-24T00:00:00.000Z", "representationType": "document" }
+      ]
+    }
+  ],
+  "identityAssertions": [
+    {
+      "id": "fx-id-split-1to3",
+      "kind": "split-from",
+      "subjectIds": ["fx-cc-core", "fx-cc-store", "fx-cc-runtime"],
+      "objectIds": ["fx-cc-monolith"],
+      "effectivePeriod": "2026-12-25",
+      "basis": "M0 四包架构重构：将单体运行时拆为 core / store / runtime",
+      "evidenceAnchors": [],
+      "author": "architect",
+      "recordedAt": "2026-12-25T00:00:00.000Z",
+      "disputed": false
+    },
+    {
+      "id": "fx-id-merge-two",
+      "kind": "merged-into",
+      "subjectIds": ["fx-cc-core", "fx-cc-store"],
+      "objectIds": ["fx-cc-merged-engine"],
+      "effectivePeriod": "2026-12-26",
+      "basis": "压力测试场景：先将 core 与 store 逻辑合并",
+      "evidenceAnchors": [],
+      "author": "architect",
+      "recordedAt": "2026-12-26T00:00:00.000Z",
+      "disputed": false
+    },
+    {
+      "id": "fx-id-resplit",
+      "kind": "split-from",
+      "subjectIds": ["fx-cc-query-layer"],
+      "objectIds": ["fx-cc-merged-engine"],
+      "effectivePeriod": "2026-12-27",
+      "basis": "压力测试场景：从合并态再拆出独立查询引擎",
+      "evidenceAnchors": [],
+      "author": "architect",
+      "recordedAt": "2026-12-27T00:00:00.000Z",
+      "disputed": true
+    }
+  ],
+  "participations": [
+    {
+      "id": "fx-cc-p-corr",
+      "participants": [
+        { "anchor": { "presenceId": "fx-cc-correction-drift", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "correction" },
+        { "anchor": { "presenceId": "fx-cc-runtime", "versionRef": { "mode": "head" }, "locator": { "kind": "whole" } }, "role": "target" }
+      ],
+      "from": "fx-cc-correction-drift",
+      "to": "fx-cc-runtime",
+      "relationType": "corrects:tri-client-drift",
+      "lensId": "competing",
+      "polarity": "asserted",
+      "participationMode": "counterexample",
+      "basis": "实测发现三端在历史/候选版本排序上存在漂移",
+      "recordedAt": "2026-12-24T00:00:00.000Z"
+    }
+  ],
+  "proposals": [
+    {
+      "id": "fx-cc-prop-sqlite",
+      "scopeId": "fx-scope-concresco-self",
+      "itemId": "fx-cc-store",
+      "kind": "single",
+      "title": "方案 A：CAS + 内置 node:sqlite FTS5",
+      "reason": "零外部运维，原生内置，支持 trigram 中文子串检索",
+      "status": "open",
+      "author": "antigravity",
+      "at": "2026-12-25T00:00:00.000Z"
+    },
+    {
+      "id": "fx-cc-prop-json",
+      "scopeId": "fx-scope-concresco-self",
+      "itemId": "fx-cc-store",
+      "kind": "single",
+      "title": "方案 B：继续全量内存 JSON 快照",
+      "reason": "改造成本最低，但 50k 节点与大表场景必然 OOM 与超时",
+      "status": "open",
+      "author": "baseline-option",
+      "at": "2026-12-25T00:00:00.000Z"
+    }
+  ],
+  "surfacingItems": [
+    {
+      "id": "fx-cc-surf-1",
+      "kind": "correction",
+      "obligation": "blocking",
+      "priority": 98,
+      "title": "三端同源红线：严禁 MCP / 浏览器 / 空间 Agent 各自维护投影逻辑",
+      "summary": "所有检索、四档影响与 Correction-First 浮现必须统一委托 packages/core + packages/store。",
+      "scopeId": "fx-scope-concresco-self",
+      "targetPresenceId": "fx-cc-runtime",
+      "status": "open",
+      "producer": "red-team",
+      "adjudicator": null,
+      "recordedAt": "2026-12-25T00:00:00.000Z"
+    }
+  ]
+}

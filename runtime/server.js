@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { pathToFileURL } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { allScopes, authenticate, runtimePaths } from './access.js';
@@ -87,9 +89,30 @@ function accessFacade(workspace, actor) {
   };
 }
 
-async function api(workspace, actor, request, url) {
+function readRuntimeBuildInfo() {
+  const worktreePath = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  let gitHead = 'unknown';
+  let branch = 'unknown';
+  try {
+    gitHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktreePath, encoding: 'utf8', windowsHide: true, timeout: 2000 }).trim();
+    branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: worktreePath, encoding: 'utf8', windowsHide: true, timeout: 2000 }).trim();
+  } catch {}
+  return Object.freeze({ gitHead, branch, worktreePath });
+}
+
+const runtimeBuildInfo = readRuntimeBuildInfo();
+
+async function api(workspace, actor, request, url, workspaceDir) {
   const path = url.pathname.slice('/api/v1'.length);
   if (request.method === 'GET') {
+    if (path === '/health') {
+      return {
+        status: 'ok',
+        format: 'concresco-local-v3',
+        ...runtimeBuildInfo,
+        workspaceDir: resolve(workspaceDir)
+      };
+    }
     if (path === '/revision') return workspace.head(actor);
     if (path === '/bridges') return workspace.bridges(actor);
     const impactId = pathId('/impact/', path);
@@ -248,7 +271,7 @@ export async function startServer({
             response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             response.end(buffer);
           } else {
-            json(response, 200, await api(workspace, actor, request, url));
+            json(response, 200, await api(workspace, actor, request, url, directory));
           }
         }
         return;

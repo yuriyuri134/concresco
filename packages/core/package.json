@@ -1,0 +1,15 @@
+{
+  "name": "@concresco/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./schema": "./schema.mjs",
+    "./uri": "./uri.mjs",
+    "./anchor": "./anchor.mjs",
+    "./registry": "./registry.mjs",
+    "./operators": "./operators.mjs",
+    "./truth": "./truth.mjs"
+  }
+}
