@@ -29,11 +29,12 @@ const MIME_MAP = {
 
 export async function startV4PreviewServer({
   v4Dir = process.env.CONCRESCO_V4_DIR || 'C:\\Users\\lnp\\.concresco\\workspaces\\concresco-v4-m0-dev',
+  backupV3Dir = process.env.CONCRESCO_V3_BACKUP_DIR || 'C:\\Users\\lnp\\.concresco\\backups\\pre-v4-m0-20261225',
   port = Number(process.env.CONCRESCO_V4_PORT || 8040),
   allowIsolatedWrites = true
 } = {}) {
   const store = await openV4Store(v4Dir, { autoRebuild: true });
-  const service = createV4Service(store, { allowIsolatedWrites });
+  const service = createV4Service(store, { allowIsolatedWrites, backupV3Dir });
   const handleApi = createV4HttpHandler(service);
 
   const server = createServer(async (req, res) => {

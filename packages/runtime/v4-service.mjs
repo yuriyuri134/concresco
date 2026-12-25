@@ -27,7 +27,10 @@ import {
   resolveAnchorWithEquivalence,
   resolveParticipationAnchor,
   evaluateLiveBoundModel,
-  compareCompetingMechanisms
+  compareCompetingMechanisms,
+  evaluateFormulaModel,
+  evaluateBoundaryModel,
+  classifyEpistemicLayer
 } from '../core/index.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -45,7 +48,7 @@ function readBuildInfo() {
   return Object.freeze({ gitHead, branch, worktreePath });
 }
 
-export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
+export function createV4Service(v4Store, { allowIsolatedWrites = true, backupV3Dir = null } = {}) {
   const buildInfo = readBuildInfo();
   const repRegistry = createRepresentationRegistry();
   const opRegistry = createDefaultOperatorRegistry();
@@ -89,10 +92,370 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
     const scope = v4Store.index.getScope(scopeId);
     if (!scope) return null;
     const presences = v4Store.index.listPresences({ scopeId, limit: 200 });
-    const surfacing = v4Store.index.getSurfacingLedger({ scopeId });
-    const proposals = v4Store.index.listProposals({ scopeId, limit: 50 });
-    const events = v4Store.index.listEvents({ scopeId, limit: 30 });
+    const surfacingRaw = v4Store.index.getSurfacingLedger({ scopeId });
+    const titleById = new Map(presences.items.map(it => [it.id, it.title]));
+    const proposalsRaw = v4Store.index.listProposals({ scopeId, limit: 50 });
+    // Fix fallback title for single open proposals whose title/reason was "无" (e.g. 43fc9daf)
+    const proposals = proposalsRaw.map(p => {
+      const targetTitle = p.itemId ? titleById.get(p.itemId) : null;
+      const cleanTitle = p.title && p.title !== '无' ? p.title : (targetTitle || p.reason || p.id);
+      const cleanReason = p.reason === '无' && targetTitle ? `更新「${targetTitle}」的采用版本` : (p.reason || '');
+      return { ...p, title: cleanTitle, reason: cleanReason };
+    });
+    const surfacing = surfacingRaw.map(s => {
+      const targetTitle = s.targetPresenceId ? titleById.get(s.targetPresenceId) : null;
+      if (s.title === '无' || !s.title) {
+        return { ...s, title: targetTitle || s.id, summary: s.summary === '无' ? (targetTitle ? `待审更新：${targetTitle}` : '') : s.summary };
+      }
+      return s;
+    });
+    const events = v4Store.index.listEvents({ scopeId, limit: 40 });
     return { scope, presences, surfacing, proposals, events };
+  }
+
+  /**
+   * M2 Structural Atlas — turns AdoptionScope.structure into a living, question-driven
+   * subsystem map with inter-part flow counts, epistemic layers, and correction markers.
+   * For scopes without explicit structure.parts, auto-clusters by epistemic layer.
+   */
+  function getScopeAtlas(scopeId) {
+    const data = getScope(scopeId);
+    if (!data) return null;
+    const { scope, presences, surfacing, proposals } = data;
+    const itemsById = new Map(presences.items.map(it => [it.id, it]));
+    const corrByPresence = new Map();
+    for (const s of surfacing) {
+      if (s.kind !== 'correction' && s.kind !== 'counterexample') continue;
+      if (s.targetPresenceId) corrByPresence.set(s.targetPresenceId, (corrByPresence.get(s.targetPresenceId) || 0) + 1);
+      if (s.sourceAnchor?.presenceId) corrByPresence.set(s.sourceAnchor.presenceId, (corrByPresence.get(s.sourceAnchor.presenceId) || 0) + 1);
+    }
+
+    const enrichMember = pid => {
+      const summary = itemsById.get(pid);
+      if (!summary) return null;
+      const detail = v4Store.index.getPresence(pid, { scopeId, rowLimit: 1 });
+      const activeVer = detail?.activeVersion;
+      const layer = classifyEpistemicLayer(activeVer, detail?.surfacing || []);
+      return {
+        id: pid,
+        title: activeVer?.title || summary.title || pid,
+        representationType: activeVer?.representationType || summary.representationType,
+        modelKind: activeVer?.representation?.modelKind || null,
+        maturity: summary.maturity,
+        epistemicLayer: layer,
+        correctionCount: corrByPresence.get(pid) || 0,
+        originAnchor: summary.originAnchor || null,
+        versionCount: summary.versionCount
+      };
+    };
+
+    const headRevId = scope.structure?.head;
+    const headRev = (scope.structure?.revisions || []).find(r => r.id === headRevId);
+    const rawParts = Array.isArray(headRev?.parts) && headRev.parts.length > 0 ? headRev.parts : null;
+
+    let parts = [];
+    const memberToPart = new Map();
+
+    if (rawParts) {
+      parts = rawParts.map(pt => {
+        const members = (pt.members || []).map(enrichMember).filter(Boolean);
+        for (const m of members) {
+          if (!memberToPart.has(m.id)) memberToPart.set(m.id, pt.id);
+        }
+        const entry = pt.entryId ? enrichMember(pt.entryId) : (members[0] || null);
+        const correctionCount = members.reduce((sum, m) => sum + m.correctionCount, 0);
+        const modelCount = members.filter(m => m.representationType === 'model' && m.modelKind !== 'run').length;
+        const datasetCount = members.filter(m => m.representationType === 'dataset').length;
+        const questionCount = members.filter(m => m.id && itemsById.get(m.id)?.legacyKind === 'question').length;
+        return {
+          id: pt.id,
+          name: pt.name || pt.id,
+          note: pt.note || '',
+          entryId: pt.entryId || entry?.id || null,
+          entryTitle: entry?.title || null,
+          children: Array.isArray(pt.children) ? pt.children : [],
+          memberCount: members.length,
+          modelCount,
+          datasetCount,
+          questionCount,
+          correctionCount,
+          members
+        };
+      });
+    } else {
+      // Auto-cluster scopes without explicit structure.parts by epistemic layer
+      const clusters = new Map();
+      for (const it of presences.items) {
+        const m = enrichMember(it.id);
+        if (!m) continue;
+        const key = m.epistemicLayer.layer;
+        if (!clusters.has(key)) {
+          clusters.set(key, {
+            id: `cluster-${key}`,
+            name: m.epistemicLayer.shortLabel,
+            note: m.epistemicLayer.guidance,
+            entryId: m.id,
+            entryTitle: m.title,
+            children: [],
+            members: []
+          });
+        }
+        clusters.get(key).members.push(m);
+        memberToPart.set(m.id, `cluster-${key}`);
+      }
+      parts = [...clusters.values()].map(c => ({
+        ...c,
+        memberCount: c.members.length,
+        modelCount: c.members.filter(m => m.representationType === 'model' && m.modelKind !== 'run').length,
+        datasetCount: c.members.filter(m => m.representationType === 'dataset').length,
+        questionCount: c.members.filter(m => itemsById.get(m.id)?.legacyKind === 'question').length,
+        correctionCount: c.members.reduce((sum, m) => sum + m.correctionCount, 0)
+      }));
+    }
+
+    // Build inter-part flow edges from parent->child links + real cross-part participations
+    const flowMap = new Map();
+    for (const pt of parts) {
+      for (const childId of pt.children || []) {
+        if (!parts.some(x => x.id === childId)) continue;
+        const k = `${pt.id}=>${childId}`;
+        flowMap.set(k, { fromPartId: pt.id, toPartId: childId, count: 1, kind: 'structure', hasCorrection: false });
+      }
+    }
+    const graphSample = v4Store.index.traverseGraph(parts[0]?.entryId || presences.items[0]?.id || '', { depth: 2, maxNodes: 80 });
+    for (const e of graphSample.edges || []) {
+      const fp = memberToPart.get(e.from);
+      const tp = memberToPart.get(e.to);
+      if (!fp || !tp || fp === tp) continue;
+      const k = `${fp}=>${tp}`;
+      const existing = flowMap.get(k);
+      const isCorr = e.participationMode === 'counterexample' || /correct|rebut|纠正|反例/i.test(e.relationType || '');
+      if (existing) {
+        existing.count++;
+        if (isCorr) existing.hasCorrection = true;
+      } else {
+        flowMap.set(k, { fromPartId: fp, toPartId: tp, count: 1, kind: 'participation', hasCorrection: isCorr });
+      }
+    }
+
+    // Curated open questions in this scope for the Question-Driven Explorer
+    const openQuestions = presences.items
+      .filter(it => it.legacyKind === 'question' || /[？?]$/.test(it.title || ''))
+      .slice(0, 8)
+      .map(it => ({ id: it.id, title: it.title }));
+
+    // Highlighted live models available in this scope
+    const liveModels = [];
+    for (const pt of parts) {
+      for (const m of pt.members) {
+        if (m.representationType === 'model' && (m.modelKind === 'formula-model' || m.modelKind === 'boundary-model')) {
+          if (!liveModels.some(x => x.id === m.id)) liveModels.push({ id: m.id, title: m.title, modelKind: m.modelKind, partId: pt.id });
+        }
+      }
+    }
+
+    return {
+      scopeId,
+      scopeName: scope.name,
+      scopeDescription: scope.description,
+      structureHead: headRevId || null,
+      structureReason: headRev?.reason || '',
+      totalAdopted: presences.items.length,
+      openProposalCount: proposals.filter(p => p.status === 'open').length,
+      correctionCount: surfacing.filter(s => s.kind === 'correction' || s.kind === 'counterexample').length,
+      parts,
+      partFlows: [...flowMap.values()],
+      openQuestions,
+      liveModels
+    };
+  }
+
+  /**
+   * M2 Live Universal Model Runner — executes real formula-models & boundary-models safely.
+   */
+  function runPresenceModel(presenceId, { versionId = null, scopeId = null, params = {} } = {}) {
+    const detail = v4Store.index.getPresence(presenceId, { scopeId, versionId, rowLimit: 200 });
+    if (!detail) {
+      const err = new Error(`Presence not found: ${presenceId}`);
+      err.status = 404;
+      throw err;
+    }
+    const ver = detail.activeVersion;
+    const rep = ver.representation;
+    if (!rep || rep.type !== 'model') {
+      const err = new Error(`Presence "${presenceId}" is not an executable model`);
+      err.status = 422;
+      throw err;
+    }
+    const epistemicLayer = classifyEpistemicLayer(ver, detail.surfacing || []);
+    if (rep.modelKind === 'formula-model') {
+      return {
+        presenceId,
+        versionId: ver.id,
+        title: ver.title,
+        modelKind: 'formula-model',
+        epistemicLayer,
+        evaluation: evaluateFormulaModel(rep.spec, params || {})
+      };
+    }
+    if (rep.modelKind === 'boundary-model') {
+      return {
+        presenceId,
+        versionId: ver.id,
+        title: ver.title,
+        modelKind: 'boundary-model',
+        epistemicLayer,
+        evaluation: evaluateBoundaryModel(rep.spec, params || {})
+      };
+    }
+    return {
+      presenceId,
+      versionId: ver.id,
+      title: ver.title,
+      modelKind: rep.modelKind,
+      epistemicLayer,
+      evaluation: { modelKind: rep.modelKind, spec: rep.spec }
+    };
+  }
+
+  /**
+   * M2 Persist an immutable run snapshot and link it back to the source model.
+   */
+  async function saveModelRunSnapshot({ presenceId, versionId = null, scopeId = null, params = {}, author = 'local-researcher' } = {}) {
+    assertIsolatedWrites();
+    const runOut = runPresenceModel(presenceId, { versionId, scopeId, params });
+    const ev = runOut.evaluation;
+    const summaryText = runOut.modelKind === 'formula-model'
+      ? (ev.outputs || []).slice(0, 6).map(o => `${o.label}=${o.current}${o.unit ? ` ${o.unit}` : ''}`).join('，')
+      : runOut.modelKind === 'boundary-model'
+        ? `${ev.selectedYear} 年边界对照：A(${ev.baseIds.length}) vs B(${ev.scopeIds.length})${ev.anyFlip ? ' · 发生方向翻转！' : ''}`
+        : '运行快照';
+    const created = await v4Store.createPresence({
+      title: `运行快照 · ${runOut.title}`,
+      body: `参数条件下的试算留档：${summaryText}`,
+      author,
+      scopeId: scopeId || undefined,
+      representationType: 'model',
+      representation: {
+        type: 'model',
+        modelKind: 'run',
+        title: `运行快照 · ${runOut.title}`,
+        bindings: [{ port: 'model', anchor: { presenceId, versionRef: { mode: 'exact', versionId: runOut.versionId }, locator: { kind: 'whole' } } }],
+        spec: {
+          type: 'run',
+          engine: runOut.modelKind,
+          modelRef: { presenceId, versionId: runOut.versionId },
+          params,
+          summary: summaryText,
+          evaluation: ev,
+          at: new Date().toISOString()
+        }
+      }
+    });
+    await v4Store.createParticipation({
+      from: created.presence.id,
+      to: presenceId,
+      relationType: '运行快照:基于模型',
+      lensId: 'flow',
+      participationMode: 'historical-snapshot',
+      dependency: true,
+      dependencyDirection: 'from-depends-on-to',
+      basis: summaryText
+    });
+    return { ...created, run: runOut };
+  }
+
+  /**
+   * M2 Live Table Operator Workbench — runs real join/deflate/aggregate on real migrated datasets.
+   */
+  function runLiveTableOperator({ operator, leftPresenceId, rightPresenceId = null, column, valueColumn, indexColumn, on, baseIndex = 100, scopeId = null } = {}) {
+    const leftDetail = v4Store.index.getPresence(leftPresenceId, { scopeId, rowLimit: 2000 });
+    if (!leftDetail || leftDetail.activeVersion?.representation?.type !== 'dataset') {
+      return { ok: false, blocked: true, code: 'DATASET_REQUIRED', message: '左侧请选择一张数据表。' };
+    }
+    const leftDs = leftDetail.activeVersion.representation;
+    let rightDs = null;
+    if (rightPresenceId) {
+      const rightDetail = v4Store.index.getPresence(rightPresenceId, { scopeId, rowLimit: 2000 });
+      if (!rightDetail || rightDetail.activeVersion?.representation?.type !== 'dataset') {
+        return { ok: false, blocked: true, code: 'DATASET_REQUIRED', message: '右侧请选择一张数据表。' };
+      }
+      rightDs = rightDetail.activeVersion.representation;
+    }
+    try {
+      if (operator === 'aggregate') {
+        const res = opRegistry.execute('aggregate', {
+          datasets: rightDs ? [leftDs, rightDs] : [leftDs],
+          column: column || leftDs.columns.find(c => c.type === 'number')?.name,
+          op: 'sum'
+        });
+        return { ok: true, operator, result: res };
+      }
+      if (operator === 'join') {
+        const res = opRegistry.execute('join', { left: leftDs, right: rightDs, on: on || leftDs.keyColumn });
+        return { ok: true, operator, result: res };
+      }
+      if (operator === 'deflate') {
+        const res = opRegistry.execute('deflate', {
+          dataset: leftDs,
+          valueColumn: valueColumn || leftDs.columns.find(c => c.type === 'number')?.name,
+          indexDataset: rightDs,
+          indexColumn: indexColumn || rightDs?.columns.find(c => c.type === 'number')?.name,
+          baseIndex,
+          on: on || leftDs.keyColumn
+        });
+        return { ok: true, operator, result: res };
+      }
+      return { ok: false, blocked: true, code: 'UNKNOWN_OPERATOR', message: `不支持的算子：${operator}` };
+    } catch (err) {
+      return {
+        ok: false,
+        blocked: true,
+        code: err?.code || 'OPERATOR_BLOCKED',
+        message: err?.message || '算子护栏拦截了此操作'
+      };
+    }
+  }
+
+  /**
+   * M2 "Since Last Visit" Return Digest (GPT: 一个月后重新打开时，知道之后发生了什么)
+   */
+  function getSinceLastVisit({ scopeId = null, sinceAt = null } = {}) {
+    const events = v4Store.index.listEvents({ scopeId, limit: 25 })
+      .filter(e => !sinceAt || String(e.at || '') > String(sinceAt));
+    const surfacing = v4Store.index.getSurfacingLedger({ scopeId });
+    const contexts = v4Store.index.listWorkingContexts(scopeId);
+    const activeCorrections = surfacing.filter(s => s.kind === 'correction' || s.kind === 'counterexample');
+    const openProposals = surfacing.filter(s => Boolean(s.proposalId));
+    return {
+      scopeId,
+      sinceAt,
+      newEventCount: events.length,
+      recentEvents: events.slice(0, 10),
+      activeCorrectionCount: activeCorrections.length,
+      activeCorrections: activeCorrections.slice(0, 5),
+      openProposalCount: openProposals.length,
+      savedContexts: contexts.slice(0, 8)
+    };
+  }
+
+  async function resetIsolatedWorkspace() {
+    assertIsolatedWrites();
+    if (!backupV3Dir) {
+      const err = new Error('No read-only backup directory configured for isolated reset');
+      err.status = 400;
+      throw err;
+    }
+    const { openStore } = await import('../../runtime/store.js');
+    const { transformV3StateToV4 } = await import('../store/migrate-v3.mjs');
+    const v3Store = await openStore(backupV3Dir);
+    const v3Rev = await v3Store.currentRevision();
+    const { state: v3State } = await v3Store.readRevisionFrozen(v3Rev);
+    const v4State = transformV3StateToV4(v3State, v3Rev);
+    const curRev = await v4Store.currentRevision();
+    const { revision: nextRev } = await v4Store.cas.commit(curRev, v4State, { type: 'reset-from-backup', sourceV3Revision: v3Rev });
+    const rebuilt = await v4Store.rebuildIndex(nextRev, { forceRecreate: true });
+    return { ok: true, revision: nextRev, counts: rebuilt.counts };
   }
 
   function search(opts = {}) {
@@ -117,12 +480,17 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
   }
 
   function getPresence(presenceId, opts = {}) {
-    return v4Store.index.getPresence(presenceId, {
+    const detail = v4Store.index.getPresence(presenceId, {
       scopeId: opts.scopeId || null,
       versionId: opts.versionId || null,
       rowLimit: Math.min(200, Math.max(1, Number(opts.rowLimit) || 50)),
       rowOffset: Math.max(0, Number(opts.rowOffset) || 0)
     });
+    if (!detail) return null;
+    return {
+      ...detail,
+      epistemicLayer: classifyEpistemicLayer(detail.activeVersion, detail.surfacing || [])
+    };
   }
 
   async function queryRows(presenceId, versionId, opts = {}) {
@@ -440,6 +808,12 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true } = {}) {
     health,
     listScopes,
     getScope,
+    getScopeAtlas,
+    getSinceLastVisit,
+    runPresenceModel,
+    saveModelRunSnapshot,
+    runLiveTableOperator,
+    resetIsolatedWorkspace,
     search,
     listPresences,
     getPresence,

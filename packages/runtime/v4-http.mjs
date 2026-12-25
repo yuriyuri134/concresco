@@ -34,7 +34,18 @@ export function createV4HttpHandler(service) {
         if (path === '/health') return sendJson(res, 200, await service.health());
         if (path === '/scopes') return sendJson(res, 200, { scopes: service.listScopes() });
         if (path.startsWith('/scopes/')) {
-          const id = decodeURIComponent(path.slice('/scopes/'.length));
+          const rest = path.slice('/scopes/'.length);
+          const parts = rest.split('/');
+          const id = decodeURIComponent(parts[0]);
+          const sub = parts[1] || '';
+          if (sub === 'atlas') {
+            const atlas = service.getScopeAtlas(id);
+            if (!atlas) return sendJson(res, 404, { error: 'not_found', message: `Scope not found: ${id}` });
+            return sendJson(res, 200, atlas);
+          }
+          if (sub === 'since') {
+            return sendJson(res, 200, service.getSinceLastVisit({ scopeId: id, sinceAt: qp.get('at') || null }));
+          }
           const data = service.getScope(id);
           if (!data) return sendJson(res, 404, { error: 'not_found', message: `Scope not found: ${id}` });
           return sendJson(res, 200, data);
@@ -169,6 +180,8 @@ export function createV4HttpHandler(service) {
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
         if (path === '/sandbox/evaluate') return sendJson(res, 200, service.evaluateSandbox(body));
+        if (path === '/sandbox/reset') return sendJson(res, 200, await service.resetIsolatedWorkspace());
+        if (path === '/compute/table-op') return sendJson(res, 200, service.runLiveTableOperator(body));
         if (path === '/compute/live-model') return sendJson(res, 200, service.evaluateLiveModel(body));
         if (path === '/compute/competing-mechanisms') return sendJson(res, 200, service.compareCompetingMechanisms(body));
         if (path === '/compute/method-template') return sendJson(res, 200, service.evaluateMethodTemplate(body));
@@ -179,6 +192,14 @@ export function createV4HttpHandler(service) {
         }
         if (path === '/sandbox/capture') return sendJson(res, 201, await service.capturePresence(body));
         if (path === '/presences') return sendJson(res, 201, await service.createPresence(body));
+        if (path.startsWith('/presences/') && path.endsWith('/run')) {
+          const id = decodeURIComponent(path.slice('/presences/'.length, -'/run'.length));
+          return sendJson(res, 200, service.runPresenceModel(id, body));
+        }
+        if (path.startsWith('/presences/') && path.endsWith('/runs')) {
+          const id = decodeURIComponent(path.slice('/presences/'.length, -'/runs'.length));
+          return sendJson(res, 201, await service.saveModelRunSnapshot({ ...body, presenceId: id }));
+        }
         if (path.startsWith('/presences/') && path.endsWith('/revisions')) {
           const id = decodeURIComponent(path.slice('/presences/'.length, -'/revisions'.length));
           return sendJson(res, 201, await service.revisePresence(id, body));

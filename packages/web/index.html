@@ -4,17 +4,17 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="data:," />
-  <title>Concresco v4 · 对象活现场 (M0 预览)</title>
+  <title>Concresco · 对象活现场</title>
   <link rel="stylesheet" href="/v4/styles.css" />
 </head>
 <body>
   <div id="app" class="app-shell">
     <header id="top-bar" class="top-bar"></header>
-    <div id="search-results-panel" class="search-overlay hidden"></div>
-    <div class="workspace-grid">
-      <aside id="left-rail" class="left-rail"></aside>
-      <main id="canvas" class="canvas-pane"></main>
-      <aside id="drawer" class="drawer-pane"></aside>
+    <div id="search-results-panel" class="search-overlay hidden" role="dialog" aria-label="全局检索结果"></div>
+    <div id="workspace-grid" class="workspace-grid">
+      <aside id="left-rail" class="left-rail" aria-label="结构导览与关注问题"></aside>
+      <main id="canvas" class="canvas-pane" tabindex="-1"></main>
+      <aside id="drawer" class="drawer-pane" aria-label="回合账、留痕与回归"></aside>
     </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
