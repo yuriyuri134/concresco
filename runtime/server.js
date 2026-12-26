@@ -182,13 +182,14 @@ function parsePort(raw) {
   }
   return value;
 }
-function parseCookie(header, name) {
-  if (typeof header !== 'string') return '';
+function parseCookies(header, name) {
+  if (typeof header !== 'string') return [];
+  const out = [];
   for (const part of header.split(';')) {
     const index = part.indexOf('=');
-    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+    if (index > 0 && part.slice(0, index).trim() === name) out.push(part.slice(index + 1).trim());
   }
-  return '';
+  return out;
 }
 
 export async function startServer({
@@ -203,9 +204,13 @@ export async function startServer({
   const browserSession = localBrowser ? randomBytes(32).toString('base64url') : null;
   function hasValidBrowserSession(request) {
     if (!browserSession) return false;
-    const value = parseCookie(request.headers.cookie, browserSessionCookie);
-    if (value.length !== browserSession.length) return false;
-    return timingSafeEqual(Buffer.from(value), Buffer.from(browserSession));
+    const expected = Buffer.from(browserSession);
+    for (const value of parseCookies(request.headers.cookie, browserSessionCookie)) {
+      if (value.length === browserSession.length && timingSafeEqual(Buffer.from(value), expected)) {
+        return true;
+      }
+    }
+    return false;
   }
   const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
   const v3Store = await openStore(directory);
@@ -355,8 +360,10 @@ export async function startServer({
 
       const setSessionCookie = () => {
         if (browserSession) {
-          response.setHeader('Set-Cookie',
-            browserSessionCookie + '=' + browserSession + '; HttpOnly; SameSite=Strict; Path=/api');
+          response.setHeader('Set-Cookie', [
+            browserSessionCookie + '=' + browserSession + '; HttpOnly; SameSite=Strict; Path=/api',
+            browserSessionCookie + '=; HttpOnly; SameSite=Strict; Path=/api/v1; Max-Age=0'
+          ]);
         }
       };
 
