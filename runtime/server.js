@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { dirname, resolve } from 'node:path';
+import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
@@ -16,6 +16,16 @@ import { researchHost } from './research-host.mjs';
 import { createSpaceChat } from './space-chat.mjs';
 import { createAgentBridge } from './agent.js';
 import { createWorkspace } from './workspace.js';
+
+const V4_WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../packages/web');
+const V4_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml'
+};
 
 const maxBody = 16 * 1024 * 1024;
 const browserSessionCookie = 'concresco_local_session';
@@ -102,7 +112,7 @@ function readRuntimeBuildInfo() {
 
 const runtimeBuildInfo = readRuntimeBuildInfo();
 
-async function api(workspace, actor, request, url, workspaceDir) {
+async function api(workspace, actor, request, url, workspaceDir, extraHealth = {}) {
   const path = url.pathname.slice('/api/v1'.length);
   if (request.method === 'GET') {
     if (path === '/health') {
@@ -110,7 +120,8 @@ async function api(workspace, actor, request, url, workspaceDir) {
         status: 'ok',
         format: 'concresco-local-v3',
         ...runtimeBuildInfo,
-        workspaceDir: resolve(workspaceDir)
+        workspaceDir: resolve(workspaceDir),
+        ...extraHealth
       };
     }
     if (path === '/revision') return workspace.head(actor);
@@ -183,7 +194,8 @@ function parseCookie(header, name) {
 export async function startServer({
   directory, access, port = 8000, publicRepo, publications, agent,
   localBrowser = process.env.CONCRESCO_REQUIRE_BROWSER_TOKEN !== '1',
-  localActor = process.env.CONCRESCO_LOCAL_ACTOR || '本地参与者'
+  localActor = process.env.CONCRESCO_LOCAL_ACTOR || '本地参与者',
+  defaultUi = 'legacy'
 } = {}) {
   const browserActor = typeof localActor === 'string' && localActor.trim() && localActor.length <= 80
     ? localActor.trim()
@@ -196,12 +208,59 @@ export async function startServer({
     return timingSafeEqual(Buffer.from(value), Buffer.from(browserSession));
   }
   const publicationBridge = publications ?? githubPublications(publicRepo ?? process.env.CONCRESCO_PUBLIC_REPO);
-  const workspace = createWorkspace(await openStore(directory), { publications: publicationBridge });
+  const v3Store = await openStore(directory);
+  const workspace = createWorkspace(v3Store, { publications: publicationBridge });
   const routeAgent = createAgentBridge(directory, agent);
   const chat = createSpaceChat(directory+'.space-dialogues','Concresco',undefined,undefined,researchHost(workspace));
   const identity = new AsyncLocalStorage();
+  const v4ActorContext = new AsyncLocalStorage();
   const assetCache = new Map();
   const mcp = toNodeHandler(createMcpHandler(() => createMcpServer(accessFacade(workspace, identity.getStore()))));
+
+  let v4State = null;
+  let v4InitPromise = null;
+  async function getV4() {
+    if (v4State) return v4State;
+    if (!v4InitPromise) {
+      v4InitPromise = (async () => {
+        const [{ createLiveV4Bridge }, { createV4HttpHandler }, { createV4McpServer }] = await Promise.all([
+          import('../packages/runtime/live-bridge.mjs'),
+          import('../packages/runtime/v4-http.mjs'),
+          import('../packages/runtime/v4-mcp-stdio.mjs')
+        ]);
+        const bridge = await createLiveV4Bridge({
+          v3Store,
+          workspace,
+          directory,
+          browserActor
+        });
+        const httpHandler = createV4HttpHandler(bridge.service, {
+          resolveActor: () => v4ActorContext.getStore() || null
+        });
+        const mcpHandler = toNodeHandler(createMcpHandler(() => createV4McpServer(bridge.service)));
+        v4State = { bridge, httpHandler, mcpHandler };
+        return v4State;
+      })().catch(err => {
+        v4InitPromise = null;
+        throw err;
+      });
+    }
+    return v4InitPromise;
+  }
+
+  const toV4Actor = (actor, isLocalBrowserSession) => {
+    if (isLocalBrowserSession) {
+      return { id: browserActor, role: 'human', scopes: ['read', 'write', 'adopt'] };
+    }
+    const scopes = Array.isArray(actor?.scopes) ? actor.scopes : [];
+    const canAdopt = scopes.includes('edit-workspace');
+    return {
+      id: actor?.id || 'unknown',
+      role: canAdopt ? 'human' : 'ai',
+      scopes: canAdopt ? ['read', 'write', 'adopt'] : scopes
+    };
+  };
+
   const server = createServer(async (request, response) => {
     try {
       const port = server.address().port;
@@ -221,9 +280,14 @@ export async function startServer({
       response.setHeader('Referrer-Policy', 'no-referrer');
       response.setHeader('Content-Security-Policy',
         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'");
-      if (url.pathname.startsWith('/api/v1/') || url.pathname === '/mcp') {
+      const isV1Api = url.pathname.startsWith('/api/v1/');
+      const isV4Api = url.pathname.startsWith('/api/v4/');
+      const isV1Mcp = url.pathname === '/mcp';
+      const isV4Mcp = url.pathname === '/mcp/v4';
+      if (isV1Api || isV4Api || isV1Mcp || isV4Mcp) {
         let actor;
-        if (url.pathname === '/mcp' || request.headers.authorization) {
+        let isLocalBrowserSession = false;
+        if (isV1Mcp || isV4Mcp || request.headers.authorization) {
           actor = await authenticate(access, request.headers.authorization);
         } else if (hasValidBrowserSession(request)) {
           const fetchSite = request.headers['sec-fetch-site'];
@@ -236,19 +300,28 @@ export async function startServer({
             throw new WorkspaceError(403, 'invalid_origin', 'Same-origin verification is required for state-changing requests.');
           }
           actor = { id: browserActor, scopes: allScopes };
+          isLocalBrowserSession = true;
         } else {
           actor = await authenticate(access, undefined);
         }
-        if (url.pathname === '/mcp') {
+        if (isV1Mcp || isV4Mcp) {
           if (Number(request.headers['content-length']) > maxBody) {
             throw new WorkspaceError(413, 'request_too_large', 'MCP request exceeds 16 MiB.');
           }
           const detachLimit = await enforceMaxBody(request, maxBody);
           try {
-            await identity.run(actor, () => mcp(request, response));
+            if (isV4Mcp) {
+              const v4 = await getV4();
+              await v4ActorContext.run(toV4Actor(actor, false), () => v4.mcpHandler(request, response));
+            } else {
+              await identity.run(actor, () => mcp(request, response));
+            }
           } finally {
             detachLimit();
           }
+        } else if (isV4Api) {
+          const v4 = await getV4();
+          await v4ActorContext.run(toV4Actor(actor, isLocalBrowserSession), () => v4.httpHandler(request, response, url));
         } else {
           const path = url.pathname.slice('/api/v1'.length);
           if (path === '/agent' || path.startsWith('/agent/')) {
@@ -271,28 +344,72 @@ export async function startServer({
             response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             response.end(buffer);
           } else {
-            json(response, 200, await api(workspace, actor, request, url, directory));
+            json(response, 200, await api(workspace, actor, request, url, directory, {
+              defaultUi,
+              v4Enabled: true
+            }));
           }
         }
         return;
       }
-      const asset = assets.get(url.pathname);
+
+      const setSessionCookie = () => {
+        if (browserSession) {
+          response.setHeader('Set-Cookie',
+            browserSessionCookie + '=' + browserSession + '; HttpOnly; SameSite=Strict; Path=/api');
+        }
+      };
+
+      const serveV4Index = async () => {
+        setSessionCookie();
+        response.setHeader('Content-Type', 'text/html; charset=utf-8');
+        response.end(await readFile(resolve(V4_WEB_DIR, 'index.html')));
+      };
+
+      if (request.method === 'GET' && (url.pathname === '/v4' || url.pathname === '/v4/')) {
+        await serveV4Index();
+        return;
+      }
+      if (request.method === 'GET' && url.pathname.startsWith('/v4/')) {
+        const rel = url.pathname.slice('/v4/'.length);
+        const filePath = resolve(V4_WEB_DIR, rel);
+        if (!filePath.startsWith(V4_WEB_DIR + sep)) {
+          throw new WorkspaceError(403, 'forbidden', 'Invalid asset path.');
+        }
+        let info;
+        try {
+          info = await stat(filePath);
+        } catch (err) {
+          if (err?.code === 'ENOENT') throw new WorkspaceError(404, 'not_found', 'No such page.');
+          throw err;
+        }
+        if (!info.isFile()) throw new WorkspaceError(404, 'not_found', 'No such page.');
+        response.setHeader('Content-Type', V4_MIME[extname(filePath)] || 'application/octet-stream');
+        response.end(await readFile(filePath));
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/' && defaultUi === 'v4') {
+        await serveV4Index();
+        return;
+      }
+
+      const legacyPath = url.pathname === '/legacy' ? '/' : url.pathname;
+      const asset = assets.get(legacyPath);
       if (request.method !== 'GET' || !asset) throw new WorkspaceError(404, 'not_found', 'No such page.');
       const [file, type] = asset;
-      if (url.pathname === '/' && browserSession) {
-        response.setHeader('Set-Cookie',
-          browserSessionCookie + '=' + browserSession + '; HttpOnly; SameSite=Strict; Path=/api/v1');
+      if ((url.pathname === '/' || url.pathname === '/legacy') && browserSession) {
+        setSessionCookie();
       }
       response.setHeader('Content-Type', type);
       const assetUrl = new URL('../' + file, import.meta.url);
       const info = await stat(assetUrl);
-      const cached = assetCache.get(url.pathname);
+      const cached = assetCache.get(legacyPath);
       if (cached && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs &&
           cached.size === info.size && cached.ino === info.ino) {
         response.end(cached.buffer);
       } else {
         const buffer = await readFile(assetUrl);
-        assetCache.set(url.pathname, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, buffer });
+        assetCache.set(legacyPath, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, buffer });
         response.end(buffer);
       }
     } catch (error) {
@@ -310,13 +427,25 @@ export async function startServer({
       });
     }
   });
+  server.once('close', () => {
+    v4State?.bridge?.close();
+  });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
+  if (defaultUi === 'v4') {
+    getV4().then(v4 => v4.bridge.ensureSynced()).catch(err => {
+      console.error('Initial v4 sync failed:', err?.message || err);
+    });
+  }
   return { server, origin: 'http://127.0.0.1:' + server.address().port };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { server, origin } = await startServer({ ...runtimePaths(), port: parsePort(process.env.CONCRESCO_PORT) });
+  const { server, origin } = await startServer({
+    ...runtimePaths(),
+    port: parsePort(process.env.CONCRESCO_PORT),
+    defaultUi: process.env.CONCRESCO_UI || 'v4'
+  });
   server.on('error', err => console.error('Server error:', err));
   const shutdown = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 5000).unref(); };
   process.once('SIGINT', shutdown);

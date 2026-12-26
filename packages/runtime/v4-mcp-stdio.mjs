@@ -101,7 +101,7 @@ export function createV4McpServer(service) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { openV4Store } = await import('../store/store.mjs');
   const { createV4Service } = await import('./v4-service.mjs');
-  const v4Dir = process.env.CONCRESCO_V4_DIR || 'C:\\Users\\lnp\\.concresco\\workspaces\\concresco-v4-m0-dev';
+  const v4Dir = process.env.CONCRESCO_V4_DIR || 'C:\\Users\\lnp\\.concresco\\workspaces\\concresco-self.v4';
   const store = await openV4Store(v4Dir, { autoRebuild: true });
   const service = createV4Service(store, { allowIsolatedWrites: true });
   const closeStore = () => { try { store.close(); } catch {} };

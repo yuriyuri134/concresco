@@ -48,7 +48,7 @@ function readBuildInfo() {
   return Object.freeze({ gitHead, branch, worktreePath });
 }
 
-export function createV4Service(v4Store, { allowIsolatedWrites = true, backupV3Dir = null } = {}) {
+export function createV4Service(v4Store, { allowIsolatedWrites = true, backupV3Dir = null, isLiveWorkspace = false } = {}) {
   const buildInfo = readBuildInfo();
   const repRegistry = createRepresentationRegistry();
   const opRegistry = createDefaultOperatorRegistry();
@@ -64,6 +64,7 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true, backupV3D
   }
 
   function isProductionPath() {
+    if (isLiveWorkspace) return false;
     return /concresco-self$/i.test(v4Store.directory.replace(/[\\/]+$/, ''));
   }
 
@@ -80,7 +81,9 @@ export function createV4Service(v4Store, { allowIsolatedWrites = true, backupV3D
       settings: v4Store.index.getSettings(),
       representations: repRegistry.list(),
       operators: opRegistry.list(),
-      allowIsolatedWrites: Boolean(allowIsolatedWrites && !isProductionPath())
+      isLiveWorkspace: Boolean(isLiveWorkspace),
+      allowReset: Boolean(backupV3Dir && !isLiveWorkspace),
+      allowIsolatedWrites: Boolean(isLiveWorkspace || (allowIsolatedWrites && !isProductionPath()))
     };
   }
 

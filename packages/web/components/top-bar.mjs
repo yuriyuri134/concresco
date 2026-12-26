@@ -55,6 +55,7 @@ export function renderTopBar(el, state, actions) {
         回合账 <strong>${scopeCount}</strong><span style="opacity:0.75">/全库 ${totalCount}</span>
       </button>
       <button id="btn-save-ctx" class="btn btn-primary" title="保存当前研究现场并复制分享链接">保存现场</button>
+      ${state.health?.isLiveWorkspace ? '<a class="btn btn-ghost btn-sm" href="/legacy" title="应急切回旧版界面">旧版</a>' : ''}
     </div>
     <div class="breadcrumb-bar" aria-label="探索路径（退回上层时局部痕迹仍会保留）">
       <button class="btn btn-ghost btn-sm" id="btn-go-overview">回到全景</button>

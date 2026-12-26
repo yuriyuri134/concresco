@@ -57,14 +57,21 @@ function renderSurfacingTab(state) {
         `;
       }).join('');
 
+  const isLive = Boolean(state.health?.isLiveWorkspace);
+  const canReset = Boolean(state.health?.allowReset) && !isLive && !isFixture;
+
   return `
     <div style="font-size:12px;color:var(--ink-secondary);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
       <span>本空间待决 <strong>${scopeCount}</strong> 项 · 全工作区共 <strong>${totalCount}</strong> 项</span>
-      ${canWrite ? `<button class="btn btn-ghost btn-sm" id="btn-reset-isolated" title="把隔离预览副本恢复到只读备份基线">重置隔离预览库</button>` : ''}
+      ${canReset ? `<button class="btn btn-ghost btn-sm" id="btn-reset-isolated" title="把隔离预览副本恢复到只读备份基线">重置隔离预览库</button>` : ''}
     </div>
-    ${canWrite ? `<div style="font-size:11px;color:var(--ink-muted);background:var(--surface-warm);padding:6px 9px;border-radius:6px;margin-bottom:10px;">
-      当前运行在<strong>隔离预览副本</strong>上，所有采纳、留痕与快照均不触动正式工作区，并可随时一键重置。
-    </div>` : ''}
+    ${isLive
+      ? `<div style="font-size:11px;color:var(--forest);background:var(--forest-bg);border:1px solid var(--forest-bd);padding:6px 9px;border-radius:6px;margin-bottom:10px;">
+          已直连正式工作区（人类采纳实时同步至 MCP 与全端，已保留只读备份）
+        </div>`
+      : (canWrite ? `<div style="font-size:11px;color:var(--ink-muted);background:var(--surface-warm);padding:6px 9px;border-radius:6px;margin-bottom:10px;">
+          当前运行在<strong>隔离预览副本</strong>上，所有采纳、留痕与快照均不触动正式工作区，并可随时一键重置。
+        </div>` : '')}
     ${activeQueueHtml}
     ${closedProposals.length > 0 ? `
       <details style="margin-top:14px;">

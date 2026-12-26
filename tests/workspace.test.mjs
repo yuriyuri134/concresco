@@ -627,7 +627,7 @@ test('local trusted browser session unlocks loopback API without weakening MCP o
   assert.match(setCookie, /^concresco_local_session=[^;]+;/);
   assert.match(setCookie, /HttpOnly/i);
   assert.match(setCookie, /SameSite=Strict/i);
-  assert.match(setCookie, /Path=\/api\/v1/i);
+  assert.match(setCookie, /Path=\/api(?:\/v1)?(?:;|$)/i);
   const cookie = setCookie.split(';')[0];
 
   const workspaceRes = await fetch(running.origin + '/api/v1/workspace', { headers: { Cookie: cookie } });
